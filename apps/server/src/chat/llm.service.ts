@@ -29,8 +29,8 @@ export class LlmService {
       apiKey: apiKey || 'missing_groq_key',
       model: GROQ_INTENT_MODEL,
       temperature: 0.1,
-      maxTokens: 1500,
-      maxRetries: 1,
+      maxTokens: 2048,
+      maxRetries: 3,
     }).bind({ response_format: { type: 'json_object' } });
 
     // Customer-facing conversational replies.
@@ -38,8 +38,8 @@ export class LlmService {
       apiKey: apiKey || 'missing_groq_key',
       model: GROQ_RESPONSE_MODEL,
       temperature: 0.3,
-      maxTokens: 2000,
-      maxRetries: 1,
+      maxTokens: 2048,
+      maxRetries: 3,
     });
   }
 

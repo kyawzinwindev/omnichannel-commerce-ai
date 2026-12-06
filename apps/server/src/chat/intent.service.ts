@@ -120,9 +120,9 @@ pendingContext:
 INTENTS (choose EXACTLY ONE):
 - GREETING: hello, hi, thanks or other pleasantries.
 - GENERAL_CATALOG_QUERY: broad question about what the store sells, with no specific product, brand, gender or category filter (extractedEntities.product MUST be null).
-- QUERY_PRODUCT: asking about or searching for products, brands, categories, genders or features (put the search query in extractedEntities.product, and populate brand, targetGender and categoryType whenever mentioned).
+- QUERY_PRODUCT: asking a question or browsing catalog availability (e.g., "Do you have...", "Show me...", "What colors..."). Put the search query in extractedEntities.product, and populate brand, targetGender and categoryType whenever mentioned.
 - CHECK_ORDER: asking for tracking/status of an existing order (put the order id in extractedEntities.product).
-- ADD_TO_CART: wants to buy / add an item, OR is choosing color / size / quantity for the item being configured. Put the product in extractedEntities.product (null when the user only gives options for the item already being configured), and any brand, targetGender, categoryType, color, size and quantity mentioned in extractedEntities. Do NOT invent a default quantity: leave quantity null unless the user states it.
+- ADD_TO_CART: wants to buy, get, take, order or add an item (e.g., "I want cargo pants", "I'll take the pullover hoodie", "Add 2 white ones in XL", "I want 2 pairs of the black ones"), OR is choosing color / size / quantity for the item being configured. Always classify purchase-intent statements ("I want <item>", "I'd like <item>", "I'll take <item>", "add <item>") as ADD_TO_CART EVEN WHEN color, size, or quantity are missing (so variant slot-filling can start). When the user refers to the product currently being viewed with a pronoun ("the black ones", "white ones", "2 pairs of those"), set extractedEntities.product to null so the viewed product is used. Do NOT invent a default quantity: leave quantity null unless the user states it.
 - COLLECT_INFO: providing name, phone number or delivery address.
 - CONFIRM_ORDER: agrees to finalize the pending order.
 - CANCEL_ORDER: wants to abort / cancel the order process.

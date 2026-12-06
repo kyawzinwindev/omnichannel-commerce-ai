@@ -37,6 +37,33 @@ function formatCartLine(c: CartItem): string {
   return `${c.quantity}x ${c.name}${variant ? ` (${variant})` : ''}`;
 }
 
+/**
+ * Product results for a customer who browses while already mid-checkout
+ * (SELECTING_VARIANT / COLLECTING_USER_INFO / CONFIRMING_ORDER). Without this the
+ * generator would never see the search results and could not answer the question.
+ */
+function buildBrowsingBlock(intent: IntentType, products?: ProductItem[]): string {
+  const browsing = intent === IntentType.QUERY_PRODUCT || intent === IntentType.GENERAL_CATALOG_QUERY;
+  if (!browsing || !products || products.length === 0) return '';
+
+  const list = products
+    .map((p, i) => {
+      const colors = p.colors && p.colors.length > 0 ? ` | Colors: ${p.colors.join(', ')}` : '';
+      const sizes = p.sizes && p.sizes.length > 0 ? ` | Sizes: ${p.sizes.join(', ')}` : '';
+      return `${i + 1}. ${p.name} - $${p.price} (${p.inStock ? 'In Stock' : 'Out of Stock'})${colors}${sizes}`;
+    })
+    .join('\n');
+
+  return `\n\nCUSTOMER IS BROWSING MID-CHECKOUT:
+Products matching their request:
+${list}
+
+BROWSING INSTRUCTIONS:
+1. Briefly present these items (name, price, available colors and sizes).
+2. Reassure them that their cart and checkout progress are kept, and explain they can add an item by replying with the product, color, size and quantity.
+3. Then offer to continue with the current checkout step.`;
+}
+
 function buildSteeringBlock(params: PromptContextParams): string {
   const { session, lastAction, lastViewedProduct, lastBotMessage } = params;
   const { stage, cart, draftOrder, pendingItem } = session;
@@ -161,7 +188,7 @@ INSTRUCTIONS:
 3. Do NOT ask for name, phone, or address again as they are already provided.
 4. The order has NOT been placed yet. NEVER say or imply the order is placed, confirmed, submitted or shipped, even if the customer said "yes" — only the system places orders. If the customer seems to agree, ask them to reply "Yes" once more to confirm.`;
 
-    prompt += steering + formatInstruction + languageInstruction;
+    prompt += buildBrowsingBlock(intent, products) + steering + formatInstruction + languageInstruction;
     return prompt;
   }
 
@@ -191,7 +218,7 @@ INSTRUCTIONS:
 3. Do NOT ask for the customer's name, phone number, or shipping address yet — variant selection must finish first.
 4. Keep the question concise, natural, and in 1-2 sentences.`;
 
-    prompt += steering + formatInstruction + languageInstruction;
+    prompt += buildBrowsingBlock(intent, products) + steering + formatInstruction + languageInstruction;
     return prompt;
   }
 
@@ -219,7 +246,7 @@ INSTRUCTIONS:
 2. Ask ONLY for the missing fields (${missing.join(', ')}).
 3. Keep the message extremely concise and clear. Do NOT generate long prose or unnecessary paragraphs.`;
 
-    prompt += steering + formatInstruction + languageInstruction;
+    prompt += buildBrowsingBlock(intent, products) + steering + formatInstruction + languageInstruction;
     return prompt;
   }
 
