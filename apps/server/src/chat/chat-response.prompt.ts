@@ -12,6 +12,9 @@ import { ENGLISH_ONLY_INSTRUCTION } from './language-policy';
 
 export { ENGLISH_ONLY_INSTRUCTION };
 
+export const NO_DEAD_END_INSTRUCTION =
+  'NEVER end a response with a passive statement that leaves the user wondering what to do next. Every reply must conclude with a clear, friendly question or next-step instruction guiding them forward in the shopping flow.';
+
 export interface PromptContextParams {
   intent: IntentType;
   session: UserSessionState;
@@ -41,9 +44,21 @@ function formatCartLine(c: CartItem): string {
  * Shows search results to someone who is browsing in the middle of checkout.
  * Without this the reply model never sees the results.
  */
-function buildBrowsingBlock(intent: IntentType, products?: ProductItem[]): string {
+function buildBrowsingBlock(
+  intent: IntentType,
+  products?: ProductItem[],
+  searchQuery?: string | null,
+): string {
   const browsing = intent === IntentType.QUERY_PRODUCT || intent === IntentType.GENERAL_CATALOG_QUERY;
-  if (!browsing || !products || products.length === 0) return '';
+  if (!browsing) return '';
+
+  if (!products || products.length === 0) {
+    return `\n\nCUSTOMER IS BROWSING MID-CHECKOUT:
+No matching products found for "${searchQuery || 'requested item'}".
+BROWSING INSTRUCTIONS:
+1. Politely let them know no exact match was found while reassuring them their cart is safe.
+2. Ask if they would like to try another brand/category or proceed to checkout with their current cart.`;
+  }
 
   const list = products
     .map((p, i) => {
@@ -59,8 +74,8 @@ ${list}
 
 BROWSING INSTRUCTIONS:
 1. Briefly present these items (name, price, available colors and sizes).
-2. Reassure them that their cart and checkout progress are kept, and explain they can add an item by replying with the product, color, size and quantity.
-3. Then offer to continue with the current checkout step.`;
+2. Reassure them that their cart and checkout progress are kept.
+3. End by asking which item they like (with color, size, and quantity to add it) or if they would like to continue to checkout now.`;
 }
 
 function buildSteeringBlock(params: PromptContextParams): string {
@@ -85,13 +100,13 @@ function buildSteeringBlock(params: PromptContextParams): string {
 
   let stageRule: string;
   if (stage === ChatStage.CONFIRMING_ORDER) {
-    stageRule = `Order confirmation is pending. After your short acknowledgement, ask whether they want to proceed with the order confirmation or make changes.`;
+    stageRule = `Order confirmation is pending. After your short acknowledgement, ask whether they want to proceed with the order confirmation or make changes. Remind them to reply "Yes" to confirm.`;
   } else if (stage === ChatStage.COLLECTING_USER_INFO) {
     const missing: string[] = [];
     if (!draftOrder.name) missing.push('Full Name');
     if (!draftOrder.phone) missing.push('Phone Number');
     if (!draftOrder.address) missing.push('Shipping Address');
-    stageRule = `Checkout details are incomplete. After your short acknowledgement, state clearly which specific field is still missing: ${missing.join(', ') || 'none'}.`;
+    stageRule = `Checkout details are incomplete. After your short acknowledgement, state clearly which specific field is still missing: ${missing.join(', ') || 'none'}, and ask for it (or ask if they want to keep browsing).`;
   } else if (stage === ChatStage.SELECTING_VARIANT && pendingItem) {
     const missing = missingSlots(pendingItem);
     const colorOpts =
@@ -144,8 +159,9 @@ export function buildStageAwareSystemPrompt(params: PromptContextParams): string
   const isDrift = intent === IntentType.CHIT_CHAT || intent === IntentType.UNKNOWN;
   const steering = isDrift ? buildSteeringBlock(params) : '';
 
-  const languageInstruction = `\n\nLANGUAGE & TONE GUIDELINES:
+  const languageInstruction = `\n\nLANGUAGE, TONE & NEXT-STEP CONTINUITY RULES:
 - ${ENGLISH_ONLY_INSTRUCTION}
+- ${NO_DEAD_END_INSTRUCTION}
 - Tone: natural, friendly, and concise.
 - Retain exact product names, IDs, numbers, and prices.`;
 
@@ -153,7 +169,7 @@ export function buildStageAwareSystemPrompt(params: PromptContextParams): string
 - Reply with ONE single message in plain text. No HTML, no tables, no headings, no bold/italic markers (**, __, #).
 - For product lists use one line per item: "- Name - $Price (In Stock / Out of Stock)", with a blank line between sections.
 - Never repeat the same list or information twice in a reply.
-- When listing products, end with one short line telling the customer to reply with the product name, color, size, and quantity to order.`;
+- When listing products, end with one short line asking which item they like (or which color, size, and quantity they want to order).`;
 
   let prompt = `You are a helpful and efficient E-Commerce AI Assistant.
 Current Chat Stage: ${stage}`;
@@ -170,8 +186,11 @@ Current Chat Stage: ${stage}`;
             .join('\n')
         : '- (no items)';
     const total = cart.reduce((sum, item) => sum + item.price * item.quantity, 0);
+    const addedNotice = addedItem
+      ? `\nNewly Added to Cart: ${formatCartLine(addedItem)} - $${(addedItem.price * addedItem.quantity).toFixed(2)}`
+      : '';
 
-    prompt += `\n\nORDER CONFIRMATION STAGE:
+    prompt += `\n\nORDER CONFIRMATION STAGE:${addedNotice}
 All customer details have been collected:
 - Recipient Name: ${draftOrder.name || 'Provided'}
 - Phone: ${draftOrder.phone || 'Provided'}
@@ -182,12 +201,16 @@ ${cartSummary}
 Total Amount: $${total.toFixed(2)}
 
 INSTRUCTIONS:
-1. Present the order summary concisely (including selected color, size, and quantity for each item).
-2. Ask for the customer's final confirmation to place the order (e.g. "Reply 'Yes' to confirm and place your order, or let me know if you would like to edit anything.").
+1. ${addedItem ? `Confirm ${formatCartLine(addedItem)} was added to their cart, then present` : 'Present'} the full order summary concisely (including selected color, size, and quantity for each item).
+2. Explicitly ask for the customer's final confirmation to place the order (e.g. "Reply 'Yes' to confirm and place your order, or let me know if you would like to edit anything.").
 3. Do NOT ask for name, phone, or address again as they are already provided.
 4. The order has NOT been placed yet. NEVER say or imply the order is placed, confirmed, submitted or shipped, even if the customer said "yes" — only the system places orders. If the customer seems to agree, ask them to reply "Yes" once more to confirm.`;
 
-    prompt += buildBrowsingBlock(intent, products) + steering + formatInstruction + languageInstruction;
+    prompt +=
+      buildBrowsingBlock(intent, products, searchQuery) +
+      steering +
+      formatInstruction +
+      languageInstruction;
     return prompt;
   }
 
@@ -213,15 +236,19 @@ Missing Required Slots: ${missing.join(', ')}`;
     prompt += `\n
 INSTRUCTIONS:
 1. ${variantNotices && variantNotices.length > 0 ? 'Politely inform the customer about the unavailable option(s) noted in Validation Feedback above and list the valid available options.' : 'Acknowledge the product and any options the customer has already chosen.'}
-2. Ask ONLY for the Missing Required Slots (${missing.join(', ')}), explicitly listing the available choices from the database (${missing.includes('color') ? `Colors: ${pendingItem.availableColors.join(', ')}` : ''}${missing.includes('color') && missing.includes('size') ? '; ' : ''}${missing.includes('size') ? `Sizes: ${pendingItem.availableSizes.join(', ')}` : ''}).
+2. Explicitly state and ask ONLY for the Missing Required Slots (${missing.join(', ')}), listing the valid choices from the database (${missing.includes('color') ? `Colors: ${pendingItem.availableColors.join(', ')}` : ''}${missing.includes('color') && missing.includes('size') ? '; ' : ''}${missing.includes('size') ? `Sizes: ${pendingItem.availableSizes.join(', ')}` : ''}).
 3. Do NOT ask for the customer's name, phone number, or shipping address yet — variant selection must finish first.
-4. Keep the question concise, natural, and in 1-2 sentences.`;
+4. End with a clear, friendly question asking for the missing option(s) in 1-2 concise sentences.`;
 
-    prompt += buildBrowsingBlock(intent, products) + steering + formatInstruction + languageInstruction;
+    prompt +=
+      buildBrowsingBlock(intent, products, searchQuery) +
+      steering +
+      formatInstruction +
+      languageInstruction;
     return prompt;
   }
 
-  // Asking for name, phone and address
+  // Item added to cart OR collecting name, phone and address
   if (stage === ChatStage.COLLECTING_USER_INFO) {
     const missing: string[] = [];
     if (!draftOrder.name) missing.push('Full Name');
@@ -233,19 +260,37 @@ INSTRUCTIONS:
     if (draftOrder.phone) provided.push(`Phone: ${draftOrder.phone}`);
     if (draftOrder.address) provided.push(`Address: ${draftOrder.address}`);
 
-    const addedLine = addedItem ? `\nNewly Added to Cart: ${formatCartLine(addedItem)}` : '';
+    const cartTotal = cart.reduce((sum, item) => sum + item.price * item.quantity, 0);
+    const cartCount = cart.reduce((sum, item) => sum + item.quantity, 0);
+    const addedSubtotal = addedItem ? (addedItem.price * addedItem.quantity).toFixed(2) : null;
+    const addedLine = addedItem
+      ? `\nNewly Added to Cart: ${formatCartLine(addedItem)} (Item Subtotal: $${addedSubtotal})`
+      : '';
+
+    const instructions = addedItem
+      ? `INSTRUCTIONS (POST ADD-TO-CART NEXT-STEP GUIDANCE):
+1. Clearly confirm that ${formatCartLine(addedItem)} ($${addedSubtotal}) has been added to their cart (Cart Summary: ${cartCount} item(s), Subtotal: $${cartTotal.toFixed(2)}).
+2. Immediately prompt the customer with TWO clear next-step options: either checkout now (by providing their ${missing.join(', ')}) OR keep browsing / continue shopping for more items.
+3. Example phrasing: "I've added ${formatCartLine(addedItem)} ($${addedSubtotal}) to your cart. Would you like to checkout now, or keep browsing for anything else? If you're ready to order, please share your ${missing.join(', ').toLowerCase()}."
+4. Keep the reply concise, warm, and never end without asking what they want to do next.`
+      : `INSTRUCTIONS:
+1. Acknowledge any newly provided details briefly.
+2. Explicitly list and ask ONLY for the missing fields (${missing.join(', ')}) needed to generate their order summary.
+3. End with a clear, polite question asking for those missing details (keep it concise and free of long prose).`;
 
     prompt += `\n\nCOLLECTING USER INFO STAGE:${addedLine}
 Cart Items: ${cart.length > 0 ? cart.map(formatCartLine).join(', ') : 'None'}
+Cart Summary: ${cartCount} item(s) | Subtotal: $${cartTotal.toFixed(2)}
 ${provided.length > 0 ? `Already collected: ${provided.join(', ')}` : 'No details collected yet.'}
 Missing required fields: ${missing.length > 0 ? missing.join(', ') : 'None'}
 
-INSTRUCTIONS:
-1. ${addedItem ? `Confirm that ${formatCartLine(addedItem)} has been added to their cart.` : 'Acknowledge any newly provided details briefly.'}
-2. Ask ONLY for the missing fields (${missing.join(', ')}).
-3. Keep the message extremely concise and clear. Do NOT generate long prose or unnecessary paragraphs.`;
+${instructions}`;
 
-    prompt += buildBrowsingBlock(intent, products) + steering + formatInstruction + languageInstruction;
+    prompt +=
+      buildBrowsingBlock(intent, products, searchQuery) +
+      steering +
+      formatInstruction +
+      languageInstruction;
     return prompt;
   }
 
@@ -255,14 +300,14 @@ INSTRUCTIONS:
 ${productNotFound ? `No matching product found in catalog for "${productNotFound}".` : variantNotices?.join(' ')}
 INSTRUCTIONS:
 1. Politely let the customer know the item is unavailable or could not be found.
-2. Offer to show available products from the catalog.`;
+2. End with a clear question offering to show available alternatives from the catalog or asking what category/brand they would like to browse.`;
     prompt += formatInstruction + languageInstruction;
     return prompt;
   }
 
   switch (intent) {
     case IntentType.GENERAL_CATALOG_QUERY: {
-      let catalogText = 'Our store offers a curated selection of premium gear, footwear, drinkware, and lifestyle items.';
+      let catalogText = 'Our store offers a curated selection of premium apparel including pants, shorts, t-shirts, hoodies, jackets, and dresses.';
       if (products && products.length > 0) {
         catalogText = products
           .map((p, i) => {
@@ -279,7 +324,7 @@ ${catalogText}
 
 INSTRUCTIONS:
 1. Briefly showcase the top available items with names and prices.
-2. Invite the customer to let you know which item they are interested in.
+2. End by asking which item they like, or if they want to check available colors and sizes for a specific one.
 3. Keep the reply friendly, welcoming, and concise.`;
       break;
     }
@@ -299,12 +344,12 @@ ${productList}
 INSTRUCTIONS:
 1. Return item details (Name, Price, Stock Status, Available Colors, and Available Sizes).
 2. Highlight key features in 1-2 friendly sentences.
-3. Ask which color, size, and quantity they would like to add to their cart.`;
+3. End by asking which item they like (or if they want to check colors/sizes for a specific one, or which color, size, and quantity they would like to add to their cart).`;
       } else {
         prompt += `\n\nNO MATCHING PRODUCTS FOUND for query "${searchQuery || 'requested item'}".
 INSTRUCTIONS:
 1. Politely let the customer know we couldn't find an exact match in our catalog.
-2. Offer to help them find a similar category or alternative item.`;
+2. End by asking what alternative category, brand, or style they would like to look for instead.`;
       }
       break;
     }
@@ -330,11 +375,12 @@ Total Amount: $${orderSummary.totalAmount.toFixed(2)}
 INSTRUCTIONS:
 1. Provide a reassuring and clear status update for order #${orderSummary.orderNumber}.
 2. Confirm the order status (${orderSummary.status}), recipient name, address, and total amount.
-3. Keep the response concise and friendly.`;
+3. End by asking if they need help finding anything else or checking another order today.`;
       } else {
         prompt += `\n\nNo order record was found for ID "${searchQuery || 'provided ID'}".
 INSTRUCTIONS:
-1. Politely ask the customer to double-check their order number or provide their purchase email.`;
+1. Politely let the customer know that order ID was not found.
+2. End by asking them to double-check and reply with their order number, or ask if they would like to browse our catalog instead.`;
       }
       break;
     }
@@ -344,7 +390,7 @@ INSTRUCTIONS:
 The current draft order process has been cancelled and reset.
 INSTRUCTIONS:
 1. Confirm politely that the order has been cancelled and the cart is reset.
-2. Ask how else you can assist them today.`;
+2. End by asking if they need help finding anything else today.`;
       break;
     }
 
@@ -358,11 +404,11 @@ Address: ${orderSummary.shippingAddress}
 
 INSTRUCTIONS:
 1. Thank the customer enthusiastically for their purchase!
-2. Confirm their order has been placed with Order ID #${orderSummary.orderNumber}.
-3. State that they will receive shipping updates shortly.`;
+2. Confirm their order has been placed with Order ID #${orderSummary.orderNumber} and state that they will receive shipping updates shortly.
+3. End by asking if they need help finding anything else today.`;
       } else {
         prompt += `\n\nORDER CONFIRMATION:
-Acknowledge the order placement warmly and confirm order details.`;
+Acknowledge the order placement warmly, confirm order details, and end by asking if they need help finding anything else today.`;
       }
       break;
     }
@@ -370,7 +416,7 @@ Acknowledge the order placement warmly and confirm order details.`;
     case IntentType.GREETING: {
       prompt += `\n\nCUSTOMER GREETING:
 INSTRUCTIONS:
-Respond warmly and introduce yourself as the AI store assistant. Ask how you can help them with products, recommendations, or orders in 1-2 short sentences.`;
+Respond warmly and introduce yourself as the AI store assistant in 1-2 short sentences, and end by asking what kind of apparel they are looking for today (or if they would like to see the catalog or check an order).`;
       break;
     }
 

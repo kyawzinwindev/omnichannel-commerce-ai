@@ -131,7 +131,9 @@ CONTEXT EVALUATION RULES:
    - Any rejection or stopping phrase ("no", "cancel", "don't", "wait stop") means abort -> CANCEL_ORDER.
    - Do NOT treat affirmations as casual chit-chat when an order confirmation prompt is active.
 2. COLLECTING_USER_INFO context:
-   - If the user provides information intended to fulfil the missing checkout requirements (names, phone numbers, delivery addresses) -> COLLECT_INFO, and fill the matching extractedEntities fields.
+   - If the user provides information intended to fulfil the missing checkout requirements (names, phone numbers, delivery addresses) OR asks to proceed to checkout ("checkout", "checkout now", "ready to order") -> COLLECT_INFO, and fill the matching extractedEntities fields (null for fields not yet provided).
+   - If the user chooses to keep shopping broadly ("keep browsing", "continue shopping", "what else do you have?") -> GENERAL_CATALOG_QUERY.
+   - If the user asks about another specific item, brand or category -> QUERY_PRODUCT, or if they want to add another item -> ADD_TO_CART.
 3. Disruption / off-topic in active states (CONFIRMING_ORDER, COLLECTING_USER_INFO, or product browsing):
    - If the user asks something completely unrelated, banters, tells a joke, or sends fragmented fillers -> CHIT_CHAT or UNKNOWN.
    - Preserve the active state so the response generator can steer the conversation back.

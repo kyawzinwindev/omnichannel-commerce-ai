@@ -6,7 +6,7 @@ jest.mock('@nestjs/bullmq', () => ({
 import { ChatService } from '../chat.service';
 import { IntentContext, IntentService, IntentType } from '../intent.service';
 import { ENGLISH_ONLY_INSTRUCTION } from '../language-policy';
-import { buildStageAwareSystemPrompt } from '../chat-response.prompt';
+import { buildStageAwareSystemPrompt, NO_DEAD_END_INSTRUCTION } from '../chat-response.prompt';
 import { VectorSearchService } from '../vector-search.service';
 import { LocalDbStoreProvider } from '../../products/providers/local-db-store.provider';
 import { RedisService } from '../../redis/redis.service';
@@ -137,6 +137,7 @@ describe('Context-Aware Steering', () => {
         for (const intent of [IntentType.CHIT_CHAT, IntentType.UNKNOWN, IntentType.GREETING]) {
           const prompt = buildStageAwareSystemPrompt({ intent, session });
           expect(prompt).toContain(ENGLISH_ONLY_INSTRUCTION);
+          expect(prompt).toContain(NO_DEAD_END_INSTRUCTION);
           expect(prompt).toContain('Do NOT output Burmese (Myanmar) or Thai');
           expect(prompt).not.toMatch(BURMESE_OR_THAI);
         }
@@ -540,6 +541,9 @@ describe('Context-Aware Steering', () => {
       ]);
       expect(h.systemPrompts[2]).toContain('COLLECTING USER INFO STAGE');
       expect(h.systemPrompts[2]).toContain("3x Nike Men's Cargo Pants (Red, Size L)");
+      expect(h.systemPrompts[2]).toContain('POST ADD-TO-CART NEXT-STEP GUIDANCE');
+      expect(h.systemPrompts[2]).toContain('Would you like to checkout now, or keep browsing');
+      expect(h.systemPrompts[2]).toContain(NO_DEAD_END_INSTRUCTION);
     });
 
     it('3. Complete single-turn request ("3 red cargo pants size L") skips slot questions and moves straight to COLLECTING_USER_INFO', async () => {
@@ -567,6 +571,60 @@ describe('Context-Aware Steering', () => {
       ]);
       expect(h.systemPrompts[0]).toContain('COLLECTING USER INFO STAGE');
       expect(h.systemPrompts[0]).toContain('Missing required fields: Full Name, Phone Number, Shipping Address');
+      expect(h.systemPrompts[0]).toContain('POST ADD-TO-CART NEXT-STEP GUIDANCE');
+      expect(h.systemPrompts[0]).toContain('checkout now');
+      expect(h.systemPrompts[0]).toContain('keep browsing');
+    });
+
+    it('3b. After ADD_TO_CART completes, customer can either immediately give shipping details OR browse more items', async () => {
+      // Path A: Customer replies with shipping details immediately -> transitions to CONFIRMING_ORDER
+      let turnA = 0;
+      const scriptsA = [
+        {
+          intent: 'ADD_TO_CART',
+          confidence: 0.98,
+          extractedEntities: { product: 'cargo pants', color: 'Red', size: 'L', quantity: 2 },
+        },
+        {
+          intent: 'COLLECT_INFO',
+          confidence: 0.97,
+          extractedEntities: { name: 'Alex', phone: '0911112222', address: '99 Rose St' },
+        },
+      ];
+      const hA = createHarness(makeSession(), () => scriptsA[turnA++]);
+      (hA.chat as any).storeProvider.getProductList = jest.fn(async () => [cargoPantsProduct]);
+
+      await hA.chat.processMessage(TENANT, '2 red cargo pants size L', CONV);
+      expect(hA.savedSession()!.stage).toBe(ChatStage.COLLECTING_USER_INFO);
+      expect(hA.systemPrompts[0]).toContain('Would you like to checkout now, or keep browsing');
+
+      await hA.chat.processMessage(TENANT, 'Alex, 0911112222, 99 Rose St', CONV);
+      expect(hA.savedSession()!.stage).toBe(ChatStage.CONFIRMING_ORDER);
+      expect(hA.systemPrompts[1]).toContain('ORDER CONFIRMATION STAGE');
+
+      // Path B: Customer chooses to keep browsing -> runs catalog search while keeping cart intact
+      let turnB = 0;
+      const scriptsB = [
+        {
+          intent: 'ADD_TO_CART',
+          confidence: 0.98,
+          extractedEntities: { product: 'cargo pants', color: 'Black', size: 'M', quantity: 1 },
+        },
+        {
+          intent: 'GENERAL_CATALOG_QUERY',
+          confidence: 0.95,
+          extractedEntities: { product: null },
+        },
+      ];
+      const hB = createHarness(makeSession(), () => scriptsB[turnB++]);
+      (hB.chat as any).storeProvider.getProductList = jest.fn(async () => [cargoPantsProduct]);
+
+      await hB.chat.processMessage(TENANT, '1 black cargo pants size M', CONV);
+      await hB.chat.processMessage(TENANT, 'keep browsing, what else do you have?', CONV);
+
+      expect(hB.savedSession()!.cart).toHaveLength(1);
+      expect(hB.systemPrompts[1]).toContain('CUSTOMER IS BROWSING MID-CHECKOUT');
+      expect(hB.systemPrompts[1]).toContain(NO_DEAD_END_INSTRUCTION);
     });
 
     it('4. Context drift while selecting size/color steers user back to finish choosing options', async () => {

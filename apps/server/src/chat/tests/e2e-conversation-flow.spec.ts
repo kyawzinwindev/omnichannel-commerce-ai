@@ -13,6 +13,7 @@ import { ChatService, ChatResponse } from '../chat.service';
 import { IntentService } from '../intent.service';
 import { LlmService } from '../llm.service';
 import { ENGLISH_ONLY_INSTRUCTION } from '../language-policy';
+import { NO_DEAD_END_INSTRUCTION } from '../chat-response.prompt';
 import {
   VectorSearchService,
   normalizeBrandFilter,
@@ -469,7 +470,8 @@ describe('E2E conversation flow (Nest TestingModule)', () => {
       // ---- Turn 3: every slot in one message -> straight to info collection
       const t3 = await say('I want 2 pairs of the black ones in size M', {
         intent: intentJson('ADD_TO_CART', { color: 'Black', size: 'M', quantity: 2 }),
-        reply: "Added 2x Adidas Women's Cargo Pants (Black, M) to your cart! What's your full name, phone number and shipping address?",
+        reply:
+          "I've added 2x Adidas Women's Cargo Pants (Black, Size M) ($129.98) to your cart. Would you like to checkout now, or keep browsing for anything else? If you're ready to order, please share your full name, phone number, and shipping address.",
       });
       expect(t3.res.intent).toBe('ADD_TO_CART');
       expect(t3.session.stage).toBe(ChatStage.COLLECTING_USER_INFO);
@@ -484,8 +486,12 @@ describe('E2E conversation flow (Nest TestingModule)', () => {
         expect(t3.intentPrompt).toContain(`Product being viewed: ${cargo.name}`);
         expect(t3.systemPrompt).toContain('COLLECTING USER INFO STAGE');
         expect(t3.systemPrompt).toContain(`Newly Added to Cart: 2x ${cargo.name} (Black, Size M)`);
+        expect(t3.systemPrompt).toContain('POST ADD-TO-CART NEXT-STEP GUIDANCE');
+        expect(t3.systemPrompt).toContain('Would you like to checkout now, or keep browsing');
         expect(t3.systemPrompt).toContain('Missing required fields: Full Name, Phone Number, Shipping Address');
+        expect(t3.systemPrompt).toContain(NO_DEAD_END_INSTRUCTION);
         expect(t3.systemPrompt).not.toContain('VARIANT SELECTION');
+        expect(t3.reply).toMatch(/checkout|browsing/i);
       });
 
       // ---- Turn 4: all customer details in one message -> order summary ----
@@ -546,6 +552,8 @@ describe('E2E conversation flow (Nest TestingModule)', () => {
         expect(t5.intentPrompt).toContain('Do NOT treat affirmations as casual chit-chat');
         expect(t5.systemPrompt).toContain('ORDER PLACED SUCCESSFULLY');
         expect(t5.systemPrompt).toContain(`Order Number: #${createdOrders[0].orderNumber}`);
+        expect(t5.systemPrompt).toContain('finding anything else today');
+        expect(t5.systemPrompt).toContain(NO_DEAD_END_INSTRUCTION);
       });
 
       // The generator saw the whole conversation: 2 messages per previous turn.
@@ -749,12 +757,18 @@ describe('E2E conversation flow (Nest TestingModule)', () => {
       // ---- Turn 1c: fill color & size (+ quantity 1) -> first cart item ----
       const t1c = await say('Navy in size L, just one', {
         intent: intentJson('ADD_TO_CART', { color: 'Navy', size: 'L', quantity: 1 }),
-        reply: "Added 1x Nike Men's Pullover Hoodie (Navy, L). Anything else, or shall we check out?",
+        reply:
+          "I've added 1x Nike Men's Pullover Hoodie (Navy, Size L) ($74.99) to your cart. Would you like to checkout now, or keep browsing for anything else?",
       });
       expect(t1c.session.stage).toBe(ChatStage.COLLECTING_USER_INFO);
       expect(t1c.session.cart).toEqual([
         { productId: hoodie.id, name: hoodie.name, price: 74.99, quantity: 1, color: 'Navy', size: 'L' },
       ]);
+      strict(() => {
+        expect(t1c.systemPrompt).toContain('POST ADD-TO-CART NEXT-STEP GUIDANCE');
+        expect(t1c.systemPrompt).toContain('Would you like to checkout now, or keep browsing');
+        expect(t1c.reply).toMatch(/checkout.*browsing|browsing.*checkout/i);
+      });
 
       // ---- Turn 2a: browse something else mid-checkout; cart must survive --
       const t2a = await say('Actually, also show me Uniqlo t-shirts', {
@@ -795,6 +809,8 @@ describe('E2E conversation flow (Nest TestingModule)', () => {
       strict(() => {
         expect(t2b.systemPrompt).toContain(`Newly Added to Cart: 2x ${tee.name} (White, Size XL)`);
         expect(t2b.systemPrompt).toContain(`Cart Items: 1x ${hoodie.name} (Navy, Size L), 2x ${tee.name} (White, Size XL)`);
+        expect(t2b.systemPrompt).toContain('Cart Summary: 3 item(s) | Subtotal: $114.97');
+        expect(t2b.systemPrompt).toContain('POST ADD-TO-CART NEXT-STEP GUIDANCE');
       });
 
       // ---- Turn 3a: name + phone first -> still collecting -----------------
