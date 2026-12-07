@@ -3,8 +3,9 @@ jest.mock('@nestjs/bullmq', () => ({
   InjectQueue: () => () => undefined,
 }));
 
-import { ChatService } from '../chat.service';
+import { ChatService, MAX_PROMPT_HISTORY_MESSAGES } from '../chat.service';
 import { IntentContext, IntentService, IntentType } from '../intent.service';
+import { LlmService, GROQ_RESPONSE_MODEL } from '../llm.service';
 import { ENGLISH_ONLY_INSTRUCTION } from '../language-policy';
 import { buildStageAwareSystemPrompt, NO_DEAD_END_INSTRUCTION } from '../chat-response.prompt';
 import { VectorSearchService } from '../vector-search.service';
@@ -825,6 +826,153 @@ describe('Context-Aware Steering', () => {
       expect(capturedValues).toContain('Adidas');
       expect(capturedValues).toContain('WOMEN'); // normalized from "Women's"
       expect(capturedValues).toContain('Pants'); // normalized from 'joggers'
+    });
+  });
+
+  describe('Scenario 7: Dynamic Groq 429 Fallback Chain & Prompt History Trimming', () => {
+    it('1. Discovers active Groq chat models, filters out whisper/tts/guard, honors GROQ_FALLBACK_MODELS, and prioritizes llama/qwen/gpt-oss', async () => {
+      const configMock: any = {
+        get: (key: string) => {
+          if (key === 'groq.apiKey') return 'gsk_test_key';
+          if (key === 'groq.fallbackModels') return 'qwen/qwen3-32b, deprecated-old-model';
+          return undefined;
+        },
+      };
+      const llm = new LlmService(configMock);
+      (llm as any).groqClient = {
+        models: {
+          list: jest.fn(async () => ({
+            data: [
+              { id: 'whisper-large-v3', active: true },
+              { id: 'llama-guard-3-8b', active: true },
+              { id: 'playai-tts', active: true },
+              { id: 'gemma2-9b-it', active: true },
+              { id: 'llama-3.3-70b-versatile', active: true },
+              { id: 'qwen/qwen3-32b', active: true },
+              { id: 'openai/gpt-oss-20b', active: true },
+              { id: 'openai/gpt-oss-120b', active: true },
+              { id: 'inactive-chat-model', active: false },
+            ],
+          })),
+        },
+      };
+
+      await llm.onModuleInit();
+      const chain = llm.buildExecutionChain(GROQ_RESPONSE_MODEL);
+
+      // 1st: primary, 2nd: valid GROQ_FALLBACK_MODELS override (deprecated-old-model filtered out),
+      // 3rd+: remaining active chat models prioritized by family (gpt-oss, llama-3.3, gemma)
+      expect(chain[0]).toBe('openai/gpt-oss-120b');
+      expect(chain[1]).toBe('qwen/qwen3-32b');
+      expect(chain).toContain('openai/gpt-oss-20b');
+      expect(chain).toContain('llama-3.3-70b-versatile');
+      expect(chain.indexOf('llama-3.3-70b-versatile')).toBeLessThan(chain.indexOf('gemma2-9b-it'));
+      expect(chain).not.toContain('deprecated-old-model');
+      expect(chain).not.toContain('whisper-large-v3');
+      expect(chain).not.toContain('llama-guard-3-8b');
+      expect(chain).not.toContain('playai-tts');
+      expect(chain).not.toContain('inactive-chat-model');
+    });
+
+    it('2. Automatically retries with the next model when the primary Groq model throws a 429 rate-limit error', async () => {
+      const configMock: any = {
+        get: (key: string) => (key === 'groq.apiKey' ? 'gsk_test_key' : ''),
+      };
+      const llm = new LlmService(configMock);
+      (llm as any).groqClient = {
+        models: {
+          list: jest.fn(async () => ({
+            data: [
+              { id: 'openai/gpt-oss-120b', active: true },
+              { id: 'decommissioned-model', active: true },
+              { id: 'llama-3.3-70b-versatile', active: true },
+            ],
+          })),
+        },
+      };
+      await llm.onModuleInit();
+
+      const attemptedModels: string[] = [];
+      const warnSpy = jest.spyOn((llm as any).logger, 'warn');
+
+      (llm as any).createModelClient = (modelName: string) => ({
+        invoke: async () => {
+          attemptedModels.push(modelName);
+          if (modelName === 'openai/gpt-oss-120b') {
+            const err: any = new Error('429 Rate limit reached for model (TPM)');
+            err.status = 429;
+            throw err;
+          }
+          if (modelName === 'llama-3.3-70b-versatile') {
+            return { content: 'Fallback model succeeded cleanly!' };
+          }
+          const err404: any = new Error('Model not found');
+          err404.status = 404;
+          throw err404;
+        },
+      });
+
+      const response = await llm.getResponseModel().invoke([['human', 'Hello']]);
+
+      expect(response).toEqual({ content: 'Fallback model succeeded cleanly!' });
+      expect(attemptedModels).toEqual(['openai/gpt-oss-120b', 'llama-3.3-70b-versatile']);
+      expect(warnSpy).toHaveBeenCalledWith(
+        '[LLM] Model openai/gpt-oss-120b unavailable/rate-limited -> switching to llama-3.3-70b-versatile',
+      );
+    });
+
+    it('3. Caps conversation history passed into the LLM prompt to the last 4 messages (2 user + 2 assistant turns)', async () => {
+      expect(MAX_PROMPT_HISTORY_MESSAGES).toBe(4);
+
+      const storedMessages = Array.from({ length: 10 }, (_, idx) =>
+        JSON.stringify({
+          role: idx % 2 === 0 ? 'user' : 'assistant',
+          content: `msg-${idx + 1}`,
+        }),
+      );
+
+      let capturedChatMessages: any[] = [];
+      const { AIMessage } = await import('@langchain/core/messages');
+      const { RunnableLambda } = await import('@langchain/core/runnables');
+
+      const mockLlm: any = {
+        getIntentModel: () => ({
+          invoke: async () => ({ content: JSON.stringify({ intent: 'GREETING', confidence: 0.99 }) }),
+        }),
+        getResponseModel: () =>
+          new RunnableLambda({
+            func: async (promptValue: any) => {
+              capturedChatMessages = promptValue.toChatMessages();
+              return new AIMessage('Trimmed reply!');
+            },
+          }),
+      };
+
+      const mockRedis: any = {
+        getSessionState: jest.fn(async () => makeSession()),
+        setSessionState: jest.fn(async () => undefined),
+        lrange: jest.fn(async () => storedMessages),
+        rpush: jest.fn(async () => 12),
+        expire: jest.fn(async () => 1),
+      };
+
+      const intentSvc = new IntentService(mockLlm);
+      const chatSvc = new ChatService(
+        intentSvc,
+        { getProductList: jest.fn(async () => []), getOrderSummary: jest.fn(async () => null) } as any,
+        mockLlm,
+        {} as any,
+        { create: jest.fn() } as any,
+        mockRedis,
+        { add: jest.fn(async () => ({ id: 'job-1' })) } as any,
+      );
+
+      await chatSvc.processMessage(TENANT, 'Hi again', CONV);
+
+      // Prompt messages = [SystemMessage, ...last 4 history messages, HumanMessage('Hi again')]
+      const historySlice = capturedChatMessages.slice(1, -1).map((m) => String(m.content));
+      expect(historySlice).toHaveLength(4);
+      expect(historySlice).toEqual(['msg-7', 'msg-8', 'msg-9', 'msg-10']);
     });
   });
 });

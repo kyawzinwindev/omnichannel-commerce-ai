@@ -4,6 +4,7 @@ export default () => ({
   redisUrl: process.env.REDIS_URL || 'redis://localhost:6379',
   groq: {
     apiKey: process.env.GROQ_API_KEY || '',
+    fallbackModels: process.env.GROQ_FALLBACK_MODELS || '',
   },
   auth: {
     jwtSecret: process.env.JWT_SECRET || 'dev-only-insecure-jwt-secret',

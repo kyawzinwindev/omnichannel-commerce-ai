@@ -14,8 +14,9 @@ import { PrismaService } from '../database/prisma.service';
 import { OrdersService } from '../orders/orders.service';
 import { RedisService } from '../redis/redis.service';
 import { RedisChatMessageHistory } from '../redis/redis-chat-history';
+import { BaseMessage } from '@langchain/core/messages';
 import { ChatPromptTemplate, MessagesPlaceholder } from '@langchain/core/prompts';
-import { RunnableWithMessageHistory } from '@langchain/core/runnables';
+import { RunnableLambda, RunnableWithMessageHistory } from '@langchain/core/runnables';
 import { randomUUID } from 'crypto';
 import {
   CartItem,
@@ -26,6 +27,9 @@ import {
 } from '../redis/session-state';
 import { buildStageAwareSystemPrompt } from './chat-response.prompt';
 import { applySlotValues, isSameProduct } from './variant-slots';
+
+/** Cap prompt history to the last 4 messages (2 user turns + 2 assistant turns) to prevent TPM spikes. */
+export const MAX_PROMPT_HISTORY_MESSAGES = 4;
 
 export interface ChatResponse {
   conversationId: string;
@@ -54,15 +58,24 @@ export class ChatService {
     private readonly chatPersistenceQueue: Queue,
   ) {}
 
-  /** Reply chain that keeps the chat history in Redis. */
+  /** Reply chain that keeps the chat history in Redis and caps prompt context to the last 4 messages. */
   private createHistoryRunnable() {
+    const trimHistory = new RunnableLambda({
+      func: (params: { systemContext: string; input: string; chat_history?: BaseMessage[] }) => ({
+        ...params,
+        chat_history: Array.isArray(params.chat_history)
+          ? params.chat_history.slice(-MAX_PROMPT_HISTORY_MESSAGES)
+          : [],
+      }),
+    });
+
     const prompt = ChatPromptTemplate.fromMessages([
       ['system', '{systemContext}'],
       new MessagesPlaceholder('chat_history'),
       ['human', '{input}'],
     ]);
 
-    const chain = prompt.pipe(this.llmService.getResponseModel());
+    const chain = trimHistory.pipe(prompt).pipe(this.llmService.getResponseModel());
 
     return new RunnableWithMessageHistory({
       runnable: chain,

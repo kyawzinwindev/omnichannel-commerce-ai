@@ -556,8 +556,8 @@ describe('E2E conversation flow (Nest TestingModule)', () => {
         expect(t5.systemPrompt).toContain(NO_DEAD_END_INSTRUCTION);
       });
 
-      // The generator saw the whole conversation: 2 messages per previous turn.
-      expect(t5.historyLength).toBe(8);
+      // ChatService caps prompt history at the last 4 messages (2 user + 2 assistant turns) to protect TPM.
+      expect(t5.historyLength).toBe(4);
       expectPersisted(t5.reply);
     });
   });
@@ -716,7 +716,7 @@ describe('E2E conversation flow (Nest TestingModule)', () => {
       expect(t7.session).toMatchObject({ stage: ChatStage.IDLE, cart: [] });
       strict(() => expect(t7.systemPrompt).toContain('ORDER PLACED SUCCESSFULLY'));
 
-      expect(t7.historyLength).toBe(2 * 7);
+      expect(t7.historyLength).toBe(4);
       expectPersisted(t7.reply);
     });
   });
