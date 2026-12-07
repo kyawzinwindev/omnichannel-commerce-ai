@@ -173,34 +173,31 @@ To build both apps: `npm run build`.
 
 ## Tests
 
-The Jest tests live in `apps/server`. By default Groq, Redis and the database are all faked, so they run offline in a couple of seconds.
+The Jest suites live in `apps/server/src/chat/tests`, and a root `jest.config.js` wires `ts-jest` to `apps/server/tsconfig.json` so you can run tests from either the repository root or `apps/server`. By default Groq, Redis and the database are faked, so the full run finishes offline in ~2 seconds.
+
+From the repository root (or inside `apps/server`):
 
 ```bash
-cd apps/server
 npm test
-```
-
-Single files:
-
-```bash
 npx jest src/chat/tests/context-steering.spec.ts
 npx jest src/chat/tests/e2e-conversation-flow.spec.ts
 ```
 
-`context-steering.spec.ts` covers intent handling, slot filling, hybrid search and cache keys. `e2e-conversation-flow.spec.ts` runs three full conversations through a Nest `TestingModule` (a direct purchase, a chat with tangents in the middle, and a two-item order that ends in a cancel). It checks the prompts and the Redis session on every turn.
+`context-steering.spec.ts` covers intent handling, slot filling, hybrid search, dynamic Groq `429` failover and cache keys. `e2e-conversation-flow.spec.ts` runs three full conversations through a Nest `TestingModule` (a direct purchase, a chat with tangents in the middle, and a two-item order that ends in a cancel). It checks the prompts and the Redis session on every turn.
 
 Type check:
 
 ```bash
-npx tsc --noEmit
+npx --prefix apps/server tsc --noEmit -p apps/server/tsconfig.json
+# or from inside apps/server:
+cd apps/server && npx tsc --noEmit
 ```
 
 ### Against the real Groq models
 
-Set `RUN_LIVE_LLM=1` and a key. Redis and the product catalog stay faked, but the 20B and 120B calls go to Groq:
+Set `RUN_LIVE_LLM=1` and `GROQ_API_KEY`. Redis and the product catalog stay faked, while the 20B and 120B calls go to Groq (works from either the root or `apps/server`):
 
 ```bash
-cd apps/server
 RUN_LIVE_LLM=1 GROQ_API_KEY="your_key" npx jest src/chat/tests/e2e-conversation-flow.spec.ts
 ```
 

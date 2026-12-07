@@ -12,6 +12,7 @@
     "prisma:seed": "npm --workspace=apps/server run prisma:seed",
     "dev:admin": "npm --workspace=apps/admin run dev",
     "build:admin": "npm --workspace=apps/admin run build",
-    "prisma:migrate": "npm --workspace=apps/server run prisma:migrate"
+    "prisma:migrate": "npm --workspace=apps/server run prisma:migrate",
+    "test": "jest"
   }
 }
