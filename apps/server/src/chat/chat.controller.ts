@@ -9,10 +9,7 @@ export class ChatController {
 
   constructor(private readonly chatService: ChatService) {}
 
-  /**
-   * Standard REST endpoint for synchronous AI chat responses
-   * POST /api/chat & POST /api/v1/chat
-   */
+  /** POST /api/chat. Returns the reply in the response body. */
   @Post('chat')
   @HttpCode(HttpStatus.OK)
   async handleChat(@Body() dto: ChatRequestDto): Promise<ChatResponse> {
@@ -37,7 +34,7 @@ export class ChatController {
     }
   }
 
-  // Backward compatibility alias for /api/v1/chat
+  // Same endpoint under /api/v1
   @Post('v1/chat')
   @HttpCode(HttpStatus.OK)
   async handleChatV1(@Body() dto: ChatRequestDto): Promise<ChatResponse> {

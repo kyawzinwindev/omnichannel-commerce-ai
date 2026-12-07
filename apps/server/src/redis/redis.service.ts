@@ -84,10 +84,7 @@ export class RedisService implements OnModuleInit, OnModuleDestroy {
     }
   }
 
-  /**
-   * Retrieves conversation session state from Redis.
-   * Returns a default IDLE session if not found.
-   */
+  /** Loads the chat's session, or a fresh IDLE one if nothing is saved. */
   async getSessionState(tenantId: string, sessionId: string): Promise<UserSessionState> {
     const key = `session:state:${tenantId}:${sessionId}`;
     const raw = await this.get(key);
@@ -128,9 +125,7 @@ export class RedisService implements OnModuleInit, OnModuleDestroy {
     };
   }
 
-  /**
-   * Persists conversation session state in Redis with TTL.
-   */
+  /** Saves the session. Expires after 24 hours by default. */
   async setSessionState(
     tenantId: string,
     sessionId: string,
@@ -145,9 +140,6 @@ export class RedisService implements OnModuleInit, OnModuleDestroy {
     await this.set(key, JSON.stringify(payload), ttlSeconds);
   }
 
-  /**
-   * Clears conversation session state in Redis.
-   */
   async clearSessionState(tenantId: string, sessionId: string): Promise<void> {
     const key = `session:state:${tenantId}:${sessionId}`;
     await this.del(key);

@@ -44,10 +44,7 @@ export class RedisChatMessageHistory extends BaseListChatMessageHistory {
     this.redisKey = `chat:history:${this.tenantId}:${this.conversationId}`;
   }
 
-  /**
-   * Retrieves messages from Redis cache.
-   * If cache is empty and PrismaService is available, falls back to PostgreSQL and warms Redis.
-   */
+  /** Reads history from Redis. On a miss, loads the last 50 messages from Postgres and refills Redis. */
   async getMessages(): Promise<BaseMessage[]> {
     try {
       const rawMessages = await this.redisService.lrange(this.redisKey, 0, -1);
@@ -63,7 +60,7 @@ export class RedisChatMessageHistory extends BaseListChatMessageHistory {
         });
       }
 
-      // Cache miss -> Fallback to PostgreSQL if PrismaService is available
+      // Not in Redis, so try Postgres
       if (this.prisma) {
         const dbMessages = await this.prisma.message.findMany({
           where: { conversationId: this.conversationId },
@@ -108,9 +105,7 @@ export class RedisChatMessageHistory extends BaseListChatMessageHistory {
     }
   }
 
-  /**
-   * Appends a message to the Redis chat history and refreshes the key's TTL.
-   */
+  /** Adds one message and resets the key's expiry. */
   async addMessage(message: BaseMessage): Promise<void> {
     try {
       const storedMsg: StoredRedisMessage = {
@@ -128,9 +123,7 @@ export class RedisChatMessageHistory extends BaseListChatMessageHistory {
     }
   }
 
-  /**
-   * Appends multiple messages to the Redis chat history in batch.
-   */
+  /** Same as addMessage, for several messages at once. */
   async addMessages(messages: BaseMessage[]): Promise<void> {
     if (!messages || messages.length === 0) return;
 
@@ -150,9 +143,6 @@ export class RedisChatMessageHistory extends BaseListChatMessageHistory {
     }
   }
 
-  /**
-   * Clears the conversation key from Redis.
-   */
   async clear(): Promise<void> {
     try {
       await this.redisService.del(this.redisKey);

@@ -1,6 +1,6 @@
 export enum ChatStage {
   IDLE = 'IDLE',
-  /** Slot-filling: a product was chosen, waiting for color / size / quantity. */
+  /** A product is chosen; waiting for color, size and quantity. */
   SELECTING_VARIANT = 'SELECTING_VARIANT',
   COLLECTING_USER_INFO = 'COLLECTING_USER_INFO',
   CONFIRMING_ORDER = 'CONFIRMING_ORDER',
@@ -15,7 +15,7 @@ export interface CartItem {
   size?: string | null;
 }
 
-/** Item being configured before it is added to the cart. */
+/** An item still missing color, size or quantity, so it isn't in the cart yet. */
 export interface PendingItem {
   productId: string;
   productName: string;
@@ -38,20 +38,20 @@ export interface UserSessionState {
   stage: ChatStage;
   cart: CartItem[];
   draftOrder: DraftOrder;
-  /** Product currently going through color / size / quantity slot-filling. */
+  /** The item the customer is currently picking options for. */
   pendingItem?: PendingItem;
-  /** When true, the Telegram pipeline bypasses the LLM and a human admin replies. */
+  /** True while an admin is replying by hand; the AI stays out of it. */
   isHumanMode?: boolean;
-  /** Last meaningful (non chit-chat) intent, used to re-anchor the conversation. */
+  /** Last real intent (not small talk), used to steer back after a tangent. */
   lastAction?: string;
-  /** Last product the customer was exploring. */
+  /** Last product the customer looked at. */
   lastViewedProduct?: { id?: string; name: string };
-  /** Truncated last assistant reply, for context when the user drifts off-topic. */
+  /** Our last reply, cut to 300 characters. */
   lastBotMessage?: string;
   lastUpdated?: number;
 }
 
-/** Slots still required before the pending item can go into the cart. */
+/** What the pending item still needs before it can go in the cart. */
 export function missingSlots(p: PendingItem): Array<'color' | 'size' | 'quantity'> {
   const missing: Array<'color' | 'size' | 'quantity'> = [];
   if (p.availableColors.length > 0 && !p.selectedColor) missing.push('color');
@@ -60,7 +60,7 @@ export function missingSlots(p: PendingItem): Array<'color' | 'size' | 'quantity
   return missing;
 }
 
-/** "Red / L" style label for a configured line item. */
+/** Text like "Red, Size L" for a cart line. */
 export function variantLabel(item: { color?: string | null; size?: string | null }): string {
   return [item.color, item.size ? `Size ${item.size}` : null].filter(Boolean).join(', ');
 }

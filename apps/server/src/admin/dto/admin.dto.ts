@@ -17,7 +17,7 @@ import {
 
 const trim = ({ value }: { value: unknown }) => (typeof value === 'string' ? value.trim() : value);
 
-/** Accepts ["Red","Blue"] or "Red, Blue"; trims, drops blanks and case-insensitive duplicates. */
+/** Takes ["Red","Blue"] or "Red, Blue" and returns a trimmed list without blanks or duplicates. */
 const toOptionList = ({ value }: { value: unknown }) => {
   const raw = Array.isArray(value) ? value : typeof value === 'string' ? value.split(',') : value;
   if (!Array.isArray(raw)) return raw;
@@ -62,9 +62,9 @@ export class ListProductsQueryDto extends PaginationQueryDto {
 export class ListOrdersQueryDto extends PaginationQueryDto {
   @IsOptional() @IsString() status?: string;
   @IsOptional() @IsString() search?: string;
-  /** Inclusive range start (ISO date). */
+  /** Start date (included). */
   @IsOptional() @IsISO8601() from?: string;
-  /** Inclusive range end (ISO date). */
+  /** End date (included). */
   @IsOptional() @IsISO8601() to?: string;
 }
 
@@ -107,7 +107,7 @@ export class ReplyDto {
 }
 
 export class ToggleModeDto {
-  /** Optional explicit target; when omitted the current mode is flipped. */
+  /** Mode to switch to. If left out, the current mode is flipped. */
   @IsOptional()
   @IsBoolean()
   isHumanMode?: boolean;

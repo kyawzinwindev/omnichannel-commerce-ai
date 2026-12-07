@@ -64,9 +64,7 @@ export class LocalDbStoreProvider implements IStoreProvider {
     };
   }
 
-  /**
-   * Builds a Redis v3 cache key differentiating query text and structured metadata filters.
-   */
+  /** Cache key built from the query and filters, so filtered searches don't share results. */
   buildProductCacheKey(
     tenantId: string,
     query?: string,
@@ -86,10 +84,7 @@ export class LocalDbStoreProvider implements IStoreProvider {
     return `cache:products:v3:${tenantId}:${q}:${b}:${g}:${c}:${limit}`;
   }
 
-  /**
-   * Retrieves products using RRF Hybrid Search (pgvector + full-text keyword search)
-   * with structured metadata pre-filtering and a zero-result relaxed fallback.
-   */
+  /** Finds products with hybrid search (vectors + keywords) and caches the result for 5 minutes. */
   async getProductList(
     tenantId: string,
     query?: string,
@@ -132,7 +127,7 @@ export class LocalDbStoreProvider implements IStoreProvider {
           hasActiveFilters ? filters : undefined,
         );
 
-        // Zero-Result Graceful Fallback: retry once without strict metadata filters
+        // Nothing matched with the filters? Try once more without them.
         if (scoredProducts.length === 0 && hasActiveFilters && hasQuery) {
           this.logger.debug(
             `Hybrid search with filters ${JSON.stringify(filters)} returned 0 results for "${effectiveQuery}"; retrying with relaxed query-only hybrid search.`,
@@ -174,7 +169,6 @@ export class LocalDbStoreProvider implements IStoreProvider {
       products = dbProducts.map((p) => this.mapDbProduct(p));
     }
 
-    // Cache results in Redis
     try {
       await this.redisService.set(cacheKey, JSON.stringify(products), this.CACHE_TTL_SECONDS);
     } catch (cacheErr) {
@@ -228,9 +222,7 @@ export class LocalDbStoreProvider implements IStoreProvider {
     return rows.map((p) => this.mapDbProduct(p));
   }
 
-  /**
-   * Retrieves order summary from PostgreSQL with Redis caching.
-   */
+  /** Looks up an order by its number, with a 5-minute Redis cache. */
   async getOrderSummary(tenantId: string, orderNumber: string): Promise<OrderSummaryResult | null> {
     const cleanOrderNumber = orderNumber.replace(/^#/, '').trim();
     const cacheKey = `cache:order_summary:${tenantId}:${cleanOrderNumber}`;
@@ -290,7 +282,6 @@ export class LocalDbStoreProvider implements IStoreProvider {
         : undefined,
     };
 
-    // Cache order summary in Redis
     try {
       await this.redisService.set(cacheKey, JSON.stringify(result), this.CACHE_TTL_SECONDS);
     } catch (cacheErr) {

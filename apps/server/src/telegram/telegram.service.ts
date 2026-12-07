@@ -9,7 +9,7 @@ import { ConversationsService } from '../conversations/conversations.service';
 const WELCOME_MESSAGE =
   "👋 Welcome! I'm your AI shopping assistant.\n\n" +
   'Ask me about products, place an order, or track an existing one.\n' +
-  'Try: "What do you sell?" or "Where is order 10492?"\n\n' +
+  'Try: "What do you sell?" or ask where an order is\n\n' +
   'Send /cancel at any time to reset your order.';
 
 @Injectable()
@@ -27,7 +27,7 @@ export class TelegramService implements OnModuleInit, OnModuleDestroy {
     private readonly conversations: ConversationsService,
   ) {
     const token = this.configService.get<string>('telegram.botToken', '');
-    this.tenantId = this.configService.get<string>('telegram.tenantId', 'demo-store-01');
+    this.tenantId = this.configService.get<string>('telegram.tenantId');
     this.usePolling = this.configService.get<boolean>('telegram.usePolling', false);
     this.webhookUrl = this.configService.get<string>('telegram.webhookUrl', '');
     this.webhookSecret = this.configService.get<string>('telegram.webhookSecret', '');
@@ -39,9 +39,9 @@ export class TelegramService implements OnModuleInit, OnModuleDestroy {
   async onModuleInit() {
     try {
       if (this.usePolling) {
-        // Webhook and polling are mutually exclusive in Telegram.
+        // Telegram allows a webhook or polling, not both.
         await this.bot.telegram.deleteWebhook();
-        // launch() resolves only when the bot stops, so do not await it.
+        // launch() only resolves when the bot stops, so don't await it.
         this.bot
           .launch()
           .catch((err) => this.logger.error(`Telegram polling stopped: ${err.message}`));
@@ -53,7 +53,7 @@ export class TelegramService implements OnModuleInit, OnModuleDestroy {
         this.logger.log(`Telegram webhook registered: ${this.webhookUrl}`);
       }
     } catch (err) {
-      // Don't crash the whole API if Telegram is unreachable on boot.
+      // A Telegram outage shouldn't stop the API from starting.
       this.logger.error(`Failed to initialise Telegram bot: ${err.message}`);
     }
   }
@@ -68,12 +68,12 @@ export class TelegramService implements OnModuleInit, OnModuleDestroy {
     }
   }
 
-  /** Entry point for POST /api/v1/telegram/webhook */
+  /** Called by the webhook route for each update Telegram sends. */
   async handleWebhookUpdate(update: Update) {
     await this.bot.handleUpdate(update);
   }
 
-  /** Sends a plain-text message to a customer's Telegram chat (used by admin human takeover). */
+  /** Sends a text message to a customer's Telegram chat (used when an admin takes over). */
   async sendMessage(chatId: string | number, text: string): Promise<void> {
     await this.bot.telegram.sendMessage(chatId, text);
   }
@@ -96,10 +96,7 @@ export class TelegramService implements OnModuleInit, OnModuleDestroy {
     });
   }
 
-  /**
-   * chat.id is used as both the session userId and the conversationId,
-   * so Redis state (IDLE / COLLECTING_USER_INFO / CONFIRMING_ORDER) is per Telegram chat.
-   */
+  /** The Telegram chat id doubles as the conversation id, so every chat has its own session. */
   private async processAndReply(ctx: Context, chatId: number, text: string) {
     const conversationId = String(chatId);
 
@@ -109,7 +106,7 @@ export class TelegramService implements OnModuleInit, OnModuleDestroy {
         username: ctx.from?.username,
       });
 
-      // Human takeover: bypass the LLM entirely, store the message and notify the dashboard.
+      // An admin took over: store the message for the dashboard and skip the AI reply.
       if (await this.conversations.isHumanMode(this.tenantId, conversationId)) {
         await this.conversations.saveMessages(this.tenantId, conversationId, [
           { senderType: 'USER', content: text },
@@ -119,7 +116,6 @@ export class TelegramService implements OnModuleInit, OnModuleDestroy {
 
       await ctx.sendChatAction('typing').catch(() => undefined);
 
-      // ChatService is the single source of truth for the message body.
       const { reply: replyText } = await this.chatService.processMessage(
         this.tenantId,
         text,

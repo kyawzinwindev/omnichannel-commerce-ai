@@ -1,14 +1,4 @@
-import { IsArray, IsIn, IsNotEmpty, IsOptional, IsString, ValidateNested } from 'class-validator';
-import { Type } from 'class-transformer';
-
-export class ChatMessageDto {
-  @IsIn(['system', 'user', 'assistant'])
-  role: 'system' | 'user' | 'assistant';
-
-  @IsString()
-  @IsNotEmpty()
-  content: string;
-}
+import { IsNotEmpty, IsOptional, IsString } from 'class-validator';
 
 export class ChatRequestDto {
   @IsString()
@@ -22,10 +12,4 @@ export class ChatRequestDto {
   @IsOptional()
   @IsString()
   conversationId?: string;
-
-  @IsOptional()
-  @IsArray()
-  @ValidateNested({ each: true })
-  @Type(() => ChatMessageDto)
-  history?: ChatMessageDto[];
 }

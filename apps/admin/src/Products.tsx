@@ -246,7 +246,7 @@ export default function Products() {
     try {
       await api.deleteProduct(deleting.id);
       toast('success', `Deleted "${deleting.name}"`);
-      // Step back a page if we just removed the last row of this one.
+      // If that was the last row on this page, go back one page.
       if (res && res.data.length === 1 && page > 1) setPage(page - 1);
       reload();
       setDeleting(null);

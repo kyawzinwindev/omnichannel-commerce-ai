@@ -47,7 +47,7 @@ export class AdminController {
     private readonly events: ConversationEventsService,
     private readonly telegram: TelegramService,
   ) {
-    this.tenantId = config.get<string>('telegram.tenantId', 'demo-store-01');
+    this.tenantId = config.get<string>('telegram.tenantId');
   }
 
   @Get('products')
@@ -102,7 +102,7 @@ export class AdminController {
     return { data: await this.conversations.list(this.tenantId) };
   }
 
-  /** Live updates (new messages, mode changes) for the dashboard. Auth via ?token= for EventSource. */
+  /** Live feed for the dashboard. The token goes in ?token= because EventSource can't set headers. */
   @Sse('conversations/stream')
   stream(): Observable<MessageEvent> {
     const updates = this.events.events$.pipe(map((event) => ({ data: event }) as MessageEvent));
@@ -122,7 +122,6 @@ export class AdminController {
     await this.conversations.markRead(chatId);
   }
 
-  /** PATCH /api/v1/admin/conversations/:chatId/toggle-mode */
   @Patch('conversations/:chatId/toggle-mode')
   async toggleMode(@Param('chatId') chatId: string, @Body() dto: ToggleModeDto) {
     await this.assertExists(chatId);
@@ -131,7 +130,7 @@ export class AdminController {
     return { data: await this.conversations.setHumanMode(this.tenantId, chatId, target) };
   }
 
-  /** POST /api/v1/admin/conversations/:chatId/reply — manual reply delivered via Telegram. */
+  /** Sends an admin's reply to the customer on Telegram. Only allowed in human mode. */
   @Post('conversations/:chatId/reply')
   async reply(@Param('chatId') chatId: string, @Body() dto: ReplyDto) {
     await this.assertExists(chatId);

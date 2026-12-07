@@ -38,9 +38,8 @@ function formatCartLine(c: CartItem): string {
 }
 
 /**
- * Product results for a customer who browses while already mid-checkout
- * (SELECTING_VARIANT / COLLECTING_USER_INFO / CONFIRMING_ORDER). Without this the
- * generator would never see the search results and could not answer the question.
+ * Shows search results to someone who is browsing in the middle of checkout.
+ * Without this the reply model never sees the results.
  */
 function buildBrowsingBlock(intent: IntentType, products?: ProductItem[]): string {
   const browsing = intent === IntentType.QUERY_PRODUCT || intent === IntentType.GENERAL_CATALOG_QUERY;
@@ -159,7 +158,7 @@ export function buildStageAwareSystemPrompt(params: PromptContextParams): string
   let prompt = `You are a helpful and efficient E-Commerce AI Assistant.
 Current Chat Stage: ${stage}`;
 
-  // 1. CONFIRMING_ORDER Stage
+  // Waiting for the final yes/no
   if (stage === ChatStage.CONFIRMING_ORDER) {
     const cartSummary =
       cart.length > 0
@@ -169,7 +168,7 @@ Current Chat Stage: ${stage}`;
               return `- ${c.name}${variant ? ` (${variant})` : ''} (Qty: ${c.quantity}) - $${(c.price * c.quantity).toFixed(2)}`;
             })
             .join('\n')
-        : '- 1x Selected Store Item';
+        : '- (no items)';
     const total = cart.reduce((sum, item) => sum + item.price * item.quantity, 0);
 
     prompt += `\n\nORDER CONFIRMATION STAGE:
@@ -192,7 +191,7 @@ INSTRUCTIONS:
     return prompt;
   }
 
-  // 2. SELECTING_VARIANT Stage (Slot-Filling for Color, Size, Quantity)
+  // Asking for color, size and quantity
   if (stage === ChatStage.SELECTING_VARIANT && pendingItem) {
     const missing = missingSlots(pendingItem);
     const chosen: string[] = [];
@@ -222,7 +221,7 @@ INSTRUCTIONS:
     return prompt;
   }
 
-  // 3. COLLECTING_USER_INFO Stage
+  // Asking for name, phone and address
   if (stage === ChatStage.COLLECTING_USER_INFO) {
     const missing: string[] = [];
     if (!draftOrder.name) missing.push('Full Name');
@@ -250,7 +249,7 @@ INSTRUCTIONS:
     return prompt;
   }
 
-  // 4. IDLE Stage with Specific Intents
+  // Nothing in progress: answer based on the intent
   if (intent === IntentType.ADD_TO_CART && (productNotFound || (variantNotices && variantNotices.length > 0))) {
     prompt += `\n\nPRODUCT UNAVAILABLE:
 ${productNotFound ? `No matching product found in catalog for "${productNotFound}".` : variantNotices?.join(' ')}

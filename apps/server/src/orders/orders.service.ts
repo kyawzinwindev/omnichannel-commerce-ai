@@ -63,7 +63,7 @@ export class OrdersService {
     private readonly redis: RedisService,
   ) {}
 
-  /** Persists a confirmed order (with line items) coming from the chat flow. */
+  /** Saves an order the customer confirmed in chat. Returns null if the insert fails. */
   async create(input: CreateOrderInput) {
     const { tenantId, orderNumber, status, customer, cart, totalAmount } = input;
     try {
@@ -114,7 +114,7 @@ export class OrdersService {
     return toDto(order);
   }
 
-  /** Removes an invalid/cancelled order (line items cascade). */
+  /** Deletes an order. Its items go with it. */
   async remove(tenantId: string, id: string) {
     const existing = await this.get(tenantId, id);
     await this.prisma.order.delete({ where: { id } });
@@ -129,7 +129,7 @@ export class OrdersService {
     }
   }
 
-  /** Paginated order listing with customer info and an items summary (admin dashboard). */
+  /** One page of orders for the admin table. */
   async list(params: ListOrdersParams) {
     const { tenantId, page, pageSize, status, search, from, to } = params;
     const where: Prisma.OrderWhereInput = { tenantId };
@@ -145,7 +145,7 @@ export class OrdersService {
       if (from) where.createdAt.gte = new Date(from);
       if (to) {
         const end = new Date(to);
-        // A bare date (YYYY-MM-DD) should include the whole day.
+        // A plain date like 2026-12-01 should cover that whole day.
         if (/^\d{4}-\d{2}-\d{2}$/.test(to)) end.setUTCHours(23, 59, 59, 999);
         where.createdAt.lte = end;
       }

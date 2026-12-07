@@ -2,10 +2,7 @@ import { CanActivate, ExecutionContext, Injectable, UnauthorizedException } from
 import { Request } from 'express';
 import { AuthService } from './auth.service';
 
-/**
- * Accepts `Authorization: Bearer <jwt>`; also accepts `?token=<jwt>` because the browser
- * EventSource API (used for the live SSE stream) cannot send custom headers.
- */
+/** Reads the JWT from the Authorization header, or from ?token= (EventSource can't send headers). */
 @Injectable()
 export class JwtAuthGuard implements CanActivate {
   constructor(private readonly authService: AuthService) {}

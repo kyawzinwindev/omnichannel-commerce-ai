@@ -32,14 +32,14 @@ export interface ExtractedInfo {
 export interface IntentResult {
   intent: IntentType;
   confidence: number;
-  /** Product name / order id extracted from `extractedEntities.product`. */
+  /** Product name or order number the customer mentioned. */
   extracted_query: string | null;
   extracted_info?: ExtractedInfo;
-  /** The model's step-by-step contextual evaluation (for logging / debugging). */
+  /** The model's short explanation of its choice, handy when debugging. */
   reasoning?: string;
 }
 
-/** Dialogue context handed to the classifier alongside the raw user message. */
+/** What the classifier needs to know about the chat besides the message itself. */
 export interface IntentContext {
   currentState: ChatStage;
   lastBotMessage?: string | null;
@@ -51,9 +51,8 @@ export interface IntentContext {
 }
 
 /**
- * Purely LLM-driven intent classification (openai/gpt-oss-20b).
- * There are NO keyword / regex fast-paths: every message is reasoned about against the
- * active dialogue state, the last bot message and the pending checkout context.
+ * Works out what the customer wants using the 20B model. There are no keyword rules:
+ * every message goes to the model together with the chat's current state.
  */
 @Injectable()
 export class IntentService {
@@ -61,7 +60,7 @@ export class IntentService {
 
   constructor(private readonly llmService: LlmService) {}
 
-  /** Describes what the bot is currently waiting on (cart, missing fields, product in view). */
+  /** Summarises the cart, missing details and product in view for the prompt. */
   private buildPendingContext(ctx: IntentContext): string {
     const parts: string[] = [];
     const cart = ctx.cart ?? [];
@@ -97,10 +96,7 @@ export class IntentService {
     return parts.join('\n');
   }
 
-  /**
-   * Classifies the user message with the LLM, grounded in the active session state.
-   * On any failure resolves to UNKNOWN so the session state is preserved (never a destructive intent).
-   */
+  /** Asks the model for the intent. If the call fails we return UNKNOWN so the session stays as it is. */
   async classifyIntent(userInput: string, context: IntentContext): Promise<IntentResult> {
     if (!userInput || !userInput.trim()) {
       return { intent: IntentType.UNKNOWN, confidence: 1.0, extracted_query: null };

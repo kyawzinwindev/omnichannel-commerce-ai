@@ -1,7 +1,4 @@
-/**
- * Validates required environment variables at boot.
- * Throws a single error listing every problem so misconfiguration is obvious.
- */
+/** Checks the required env variables at startup and reports every problem in one error. */
 export function validateEnv(config: Record<string, unknown>): Record<string, unknown> {
   const errors: string[] = [];
   const str = (key: string) => String(config[key] ?? '').trim();
@@ -9,6 +6,7 @@ export function validateEnv(config: Record<string, unknown>): Record<string, unk
   if (!str('DATABASE_URL')) errors.push('DATABASE_URL is required');
   if (!str('GROQ_API_KEY')) errors.push('GROQ_API_KEY is required');
   if (!str('TELEGRAM_BOT_TOKEN')) errors.push('TELEGRAM_BOT_TOKEN is required');
+  if (!str('TELEGRAM_TENANT_ID')) errors.push('TELEGRAM_TENANT_ID is required (the tenant id the seed script created)');
 
   if (process.env.NODE_ENV === 'production' && !str('JWT_SECRET')) {
     errors.push('JWT_SECRET is required in production');

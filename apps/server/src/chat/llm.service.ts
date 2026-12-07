@@ -22,9 +22,8 @@ export class LlmService {
       `Initializing Groq LLM Service: Intent [${GROQ_INTENT_MODEL}], Response [${GROQ_RESPONSE_MODEL}]`,
     );
 
-    // Intent classification: deterministic, strict JSON output (Groq JSON mode).
-    // gpt-oss models spend hidden reasoning tokens before the visible output, so the
-    // budget must leave room for both or Groq fails with `json_validate_failed`.
+    // Intent model returns JSON. gpt-oss spends tokens on hidden reasoning first,
+    // so maxTokens has to be generous or Groq fails with json_validate_failed.
     this.intentModel = new ChatGroq({
       apiKey: apiKey || 'missing_groq_key',
       model: GROQ_INTENT_MODEL,
@@ -33,7 +32,7 @@ export class LlmService {
       maxRetries: 3,
     }).bind({ response_format: { type: 'json_object' } });
 
-    // Customer-facing conversational replies.
+    // Model that writes the replies customers see.
     this.responseModel = new ChatGroq({
       apiKey: apiKey || 'missing_groq_key',
       model: GROQ_RESPONSE_MODEL,

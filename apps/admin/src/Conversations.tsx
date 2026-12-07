@@ -92,7 +92,7 @@ export default function Conversations() {
     return openLiveStream(handleLive, setConnected);
   }, [handleLive]);
 
-  // Reset initial scroll tracking when switching conversation
+  // New chat selected: start scroll tracking over
   useEffect(() => {
     didInitialScrollRef.current = false;
     prevLastMsgIdRef.current = null;
@@ -100,8 +100,8 @@ export default function Conversations() {
     isAtBottomRef.current = true;
   }, [selectedId]);
 
-  // Dedicated scroll control: only fires once upon initial message load,
-  // or smoothly down if a brand-new message is appended and user was already at bottom.
+  // Jump to the bottom when a chat first loads. After that, only follow new messages
+  // if the reader was already at the bottom.
   useEffect(() => {
     if (!selectedId || messages.length === 0) return;
 
@@ -170,7 +170,7 @@ export default function Conversations() {
       const { data } = await api.reply(selected.id, text);
       setMessages((prev) => upsertMessage(prev, data));
       setDraft('');
-      // Always scroll down on self-sent replies
+      // Always show our own reply
       isAtBottomRef.current = true;
       requestAnimationFrame(() => scrollToBottom('smooth'));
     } catch (err) {

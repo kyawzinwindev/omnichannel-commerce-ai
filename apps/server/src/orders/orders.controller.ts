@@ -1,4 +1,5 @@
 import { Controller, Get, Inject, NotFoundException, Param, Query } from '@nestjs/common';
+import { ConfigService } from '@nestjs/config';
 import {
   IStoreProvider,
   OrderSummaryResult,
@@ -7,20 +8,26 @@ import {
 
 @Controller('api')
 export class OrdersController {
+  private readonly defaultTenantId: string;
+
   constructor(
     @Inject(STORE_PROVIDER)
     private readonly storeProvider: IStoreProvider,
-  ) {}
+    config: ConfigService,
+  ) {
+    this.defaultTenantId = config.get<string>('telegram.tenantId');
+  }
 
-  /** GET /api/orders/:orderNumber?tenantId=... */
+  /** Public order lookup by order number. Uses the configured tenant unless ?tenantId= is given. */
   @Get('orders/:orderNumber')
   async getOrder(
     @Param('orderNumber') orderNumber: string,
-    @Query('tenantId') tenantId = 'demo-store-01',
+    @Query('tenantId') tenantId?: string,
   ): Promise<{ order: OrderSummaryResult }> {
-    const order = await this.storeProvider.getOrderSummary(tenantId, orderNumber);
+    const tenant = tenantId || this.defaultTenantId;
+    const order = await this.storeProvider.getOrderSummary(tenant, orderNumber);
     if (!order) {
-      throw new NotFoundException(`Order #${orderNumber} not found for tenant ${tenantId}`);
+      throw new NotFoundException(`Order #${orderNumber} not found for tenant ${tenant}`);
     }
     return { order };
   }

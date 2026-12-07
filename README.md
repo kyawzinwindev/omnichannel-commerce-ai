@@ -1,246 +1,207 @@
 # Omnichannel Commerce AI
 
-Omnichannel Commerce AI is a conversational shopping assistant and operator dashboard built for apparel retail. Customers browse products, select garment variants, and place orders over Telegram or HTTP chat, while store operators manage inventory, fulfill orders, and take over live conversations from a web dashboard. Under the hood, it pairs state-aware LLM intent reasoning and conversational steering with hybrid `pgvector` + PostgreSQL full-text product retrieval and Redis-backed session state.
+A shopping assistant for an apparel store, plus an admin dashboard to run it.
 
-## Key Features
+Customers chat with a Telegram bot (or call a REST endpoint). They can ask about products, pick a color, size and quantity, give their shipping details and place a cash-on-delivery order. Store staff use a web dashboard to manage products and orders, and to watch live chats. Staff can switch any chat from AI to human and reply by hand.
 
-- **Pure LLM State-Aware Dialogue Engine**: Every incoming message is evaluated against the active Redis session stage (`IDLE`, `SELECTING_VARIANT`, `COLLECTING_USER_INFO`, `CONFIRMING_ORDER`), pending cart/variant state, and the assistant's previous message. Groq `openai/gpt-oss-20b` handles structured JSON intent classification and entity extraction with zero hardcoded keyword or regex fast-paths, while `openai/gpt-oss-120b` generates plain-text replies and re-anchors users back to the active task when they drift off-topic.
-- **RAG Hybrid Search with Metadata Pre-Filtering**: Product lookups combine 384-dimensional local dense embeddings (`Xenova/all-MiniLM-L6-v2` via `@xenova/transformers` and PostgreSQL `pgvector`) with lexical full-text search (`to_tsvector` / `ts_rank_cd` plus `ILIKE` term boosting), merged via Reciprocal Rank Fusion (`k = 60`). Structured filters (`brand`, `targetGender`, `categoryType`) narrow candidates in SQL before ranking, automatically retry without strict filters on zero-result mismatches, and cache results in Redis for 5 minutes.
-- **Apparel Variant Slot-Filling & Checkout**: Purchasing an item requires valid `color`, `size`, and `quantity` values checked against the product's actual options and stock in PostgreSQL. Partial requests (e.g., `"I want cargo pants"`) hold the session in `SELECTING_VARIANT` and prompt only for missing slots, while complete requests (e.g., `"2 black cargo pants in size M"`) validate all slots in one turn and advance directly to shipping details (`name`, `phone`, `address`) and final order confirmation.
-- **Admin Dashboard & Live Human Takeover**: A minimalist React dashboard (with persistent light/dark mode and FontAwesome iconography) provides paginated Product and Order CRUD—including comma-separated `colors` and `sizes` management—alongside a live Server-Sent Events (SSE) conversation view. Operators can switch any Telegram chat between `AI Mode` and `Human Mode`; enabling Human Mode bypasses the LLM pipeline and lets staff reply directly to the customer on Telegram.
+## What's in here
 
-## Architecture & Request Flow
+- **Chat flow driven by two LLMs on Groq.** `openai/gpt-oss-20b` reads each message and returns JSON: the intent and anything useful it found (product, brand, color, size, quantity, name, phone, address). `openai/gpt-oss-120b` writes the reply. There are no keyword or regex shortcuts. Even "yes" and "no" go to the model, along with the chat's current stage, so "yes" means "place the order" only when an order is waiting for confirmation.
+- **Product search that mixes vectors and keywords.** Products have a 384-number embedding (`Xenova/all-MiniLM-L6-v2`, computed locally) stored with `pgvector`. A search runs once by vector distance and once by Postgres full-text match, and the two rankings are merged with Reciprocal Rank Fusion. If the customer names a brand, gender or category, those are applied as SQL filters first. If the filters return nothing, it retries once without them. Results are cached in Redis for 5 minutes.
+- **Color, size and quantity before checkout.** Saying "I want cargo pants" doesn't skip ahead. The bot keeps the item as pending and asks for whatever is missing, checking each answer against the colors, sizes and stock saved on the product. If the customer gives everything in one message, it goes straight to asking for shipping details.
+- **Staying on topic.** If the customer wanders off in the middle of picking options or confirming an order, the reply acknowledges it briefly and steers back to where they were. The session in Redis is not touched.
+- **Admin dashboard.** React app with light and dark mode. It has product and order tables (with create, edit and delete for products and status changes for orders) and a live inbox of Telegram chats. Live updates use server-sent events.
 
-```text
-Telegram (Webhook / Polling)          REST Client               Admin Dashboard (React)
-            |                              |                               |
-            v                              v                               | SSE + JWT REST
-   TelegramController /             ChatController                         v
-    TelegramService               (POST /api/v1/chat)               AdminController
-            |                              |                       (/api/v1/admin/*)
-            v                              |                               |
-  ConversationsService                     |                               |
-  [isHumanMode === true?] -- yes --> Save USER msg & notify SSE (LLM bypassed)
-            | no                           |
-            +--------------+---------------+
-                           |
-                           v
-              ChatService.processMessage
-                           |
-      +--------------------+--------------------+
-      | 1. Load session                         | 2. Classify intent & entities
-      v                                         v
- RedisService.getSessionState          IntentService.classifyIntent
- (stage, cart, pendingItem,            (Groq openai/gpt-oss-20b, JSON mode)
-  draftOrder, lastBotMessage)                   |
-      |                                         |
-      +--------------------+--------------------+
-                           |
-                           v
-          ChatService.handleSessionAndContext
-          - Variant slot-filling (SELECTING_VARIANT) & option validation
-          - Hybrid catalog lookup: LocalDbStoreProvider -> VectorSearchService
-            (pgvector cosine + PostgreSQL tsvector + RRF, Redis 5m cache)
-          - Checkout details merge (COLLECTING_USER_INFO)
-          - Order creation: OrdersService.create (CONFIRMING_ORDER -> IDLE)
-                           |
-                           v
-          buildStageAwareSystemPrompt + RunnableWithMessageHistory
-          (Groq openai/gpt-oss-120b + RedisChatMessageHistory)
-                           |
-      +--------------------+--------------------+
-      |                                         |
-      v                                         v
- Channel Reply                         BullMQ 'chat-persistence' Queue
- (Telegram ctx.reply / HTTP JSON)      -> ChatPersistenceProcessor -> PostgreSQL
-```
-
-For a method-by-method trace of each layer, see `PROJECT_FLOW.md`.
-
-## Tech Stack
-
-| Layer | Technologies |
-| :--- | :--- |
-| **Backend** | Node.js, NestJS 10, TypeScript 5, Telegraf (Telegram Bot API), Passport / `@nestjs/jwt`, `class-validator` |
-| **Database, Cache & Queue** | PostgreSQL + `pgvector` (`ankane/pgvector:v0.5.1`), Prisma 5, Redis (`ioredis`), BullMQ (`@nestjs/bullmq`), RxJS (SSE stream) |
-| **AI & Retrieval** | LangChain (`@langchain/core`, `@langchain/groq`), Groq (`openai/gpt-oss-20b` & `openai/gpt-oss-120b`), `@xenova/transformers` (`Xenova/all-MiniLM-L6-v2`, 384-d vectors) |
-| **Frontend (Admin)** | React 19, Vite 8, TypeScript 6, FontAwesome (`@fortawesome/react-fontawesome`), custom CSS variables (Light/Dark Zinc theme) |
-| **Testing & Tooling** | Jest 30, `ts-jest`, `@nestjs/testing`, `oxlint` |
-
-## Project Structure
+## How a message moves through the backend
 
 ```text
-omnichannel-commerce-ai/
-├── apps/
-│   ├── admin/                         # React + Vite operator dashboard
-│   │   ├── src/
-│   │   │   ├── App.tsx                # Layout, navigation, auth state, light/dark theme toggle
-│   │   │   ├── Login.tsx              # Admin JWT sign-in view
-│   │   │   ├── Conversations.tsx      # Live SSE Telegram inbox, AI/Human mode switch, agent composer
-│   │   │   ├── Products.tsx           # Catalog table, filters, create/edit modal (colors & sizes)
-│   │   │   ├── Orders.tsx             # Orders table, date/status filters, detail drawer
-│   │   │   ├── api.ts                 # Typed REST client & EventSource SSE helper
-│   │   │   ├── ui.tsx                 # Shared Modal, ConfirmDialog, Pager, ToastProvider
-│   │   │   └── index.css              # Light & dark design tokens and component styles
-│   │   └── vite.config.ts
-│   └── server/                        # NestJS API, Telegram bot & AI pipeline
-│       ├── prisma/
-│       │   ├── migrations/            # SQL migrations (pgvector, apparel schema, product variants)
-│       │   ├── schema.prisma          # User, Tenant, Conversation, Message, Product, Order, OrderItem
-│       │   └── seed.ts                # Seeds tenant, admin user, 250 embedded products & 5 orders
-│       ├── src/
-│       │   ├── admin/                 # JWT-protected CRUD, SSE stream, human takeover endpoints
-│       │   ├── auth/                  # POST /api/v1/auth/login & JwtAuthGuard
-│       │   ├── chat/                  # ChatService, IntentService, LlmService, VectorSearchService,
-│       │   │   │                      # EmbeddingsService, variant-slots, stage-aware prompts
-│       │   │   └── tests/             # context-steering.spec.ts & e2e-conversation-flow.spec.ts
-│       │   ├── config/                # Env loader & boot-time validation
-│       │   ├── conversations/         # Conversation state, SSE event bus, BullMQ persistence worker
-│       │   ├── database/              # PrismaService lifecycle & connection retry
-│       │   ├── orders/                # OrdersService & GET /api/orders/:orderNumber
-│       │   ├── products/              # ProductsService, LocalDbStoreProvider & GET /api/products
-│       │   ├── redis/                 # RedisService, UserSessionState types, RedisChatMessageHistory
-│       │   └── telegram/              # Telegraf polling/webhook adapter & human-mode gate
-│       ├── .env.example               # Backend environment variable template
-│       └── ensure-infra.cjs           # Pre-start check that brings up Docker Postgres/Redis if down
-├── docker-compose.yml                 # Local PostgreSQL (pgvector, port 5433) & Redis (port 6379)
-├── PROJECT_FLOW.md                    # Detailed class-and-method execution pipeline
-└── package.json                       # npm workspaces root scripts
+Telegram                REST client               Admin dashboard
+   |                        |                           |
+TelegramService         ChatController            AdminController
+   |                        |                      (JWT, /api/v1/admin)
+   | admin took over this chat?
+   |-- yes --> save the message, show it in the dashboard, stop
+   | no
+   +------------+-----------+
+                |
+         ChatService.processMessage
+                |
+   1. RedisService.getSessionState        stage, cart, pending item, last reply
+   2. IntentService.classifyIntent        20B model -> intent + entities
+   3. ChatService.handleSessionAndContext
+        - fill color / size / quantity on the pending item
+        - search products (LocalDbStoreProvider -> VectorSearchService)
+        - merge name / phone / address
+        - on confirmation, OrdersService.create
+   4. buildStageAwareSystemPrompt         prompt for the current stage
+   5. 120B model (with chat history in Redis) writes the reply
+   6. Save session to Redis; queue the exchange for Postgres (BullMQ)
+                |
+         reply goes back to the chat
 ```
 
-## Getting Started (Local Setup)
+`PROJECT_FLOW.md` has the same trace with more detail on each step.
 
-### Prerequisites
+The session stages are `IDLE`, `SELECTING_VARIANT`, `COLLECTING_USER_INFO` and `CONFIRMING_ORDER`.
 
-- **Node.js** 20+ and **npm** 10+
-- **Docker & Docker Compose** (recommended for running PostgreSQL with `pgvector` and Redis), or local instances of PostgreSQL (with the `vector` extension enabled) and Redis
+## Tech stack
 
-### 1. Install Dependencies
+- **Backend:** NestJS 10, TypeScript, Telegraf, JWT auth, class-validator
+- **Data:** PostgreSQL with `pgvector`, Prisma 5, Redis (`ioredis`), BullMQ
+- **AI:** LangChain (`@langchain/core`, `@langchain/groq`), Groq, `@xenova/transformers`
+- **Admin dashboard:** React 19, Vite, TypeScript, FontAwesome, plain CSS
+- **Tests:** Jest, ts-jest, `@nestjs/testing`
 
-From the repository root:
+## Project layout
+
+```text
+apps/
+  admin/                     React dashboard
+    src/
+      App.tsx                layout, navigation, login state, theme toggle
+      Login.tsx
+      Conversations.tsx      live chat inbox, AI/human switch, reply box
+      Products.tsx           product table and create/edit form
+      Orders.tsx             order table and detail drawer
+      api.ts                 REST client and the live-feed helper
+      ui.tsx                 modal, confirm dialog, pager, toasts
+      index.css
+  server/                    NestJS API and Telegram bot
+    prisma/
+      schema.prisma
+      migrations/
+      seed.ts                tenant, admin user, 250 products, 5 orders
+    src/
+      admin/                 dashboard endpoints (/api/v1/admin/*)
+      auth/                  login and JWT guard
+      chat/                  ChatService, IntentService, LlmService, search,
+                             embeddings, prompts, variant checks
+        tests/               context-steering.spec.ts, e2e-conversation-flow.spec.ts
+      config/                env loading and startup checks
+      conversations/         chat records, live feed, background save worker
+      database/              Prisma service
+      orders/                OrdersService, GET /api/orders/:orderNumber
+      products/              ProductsService, store provider, GET /api/products
+      redis/                 Redis wrapper, session types, chat history
+      telegram/              bot (polling or webhook) and the human-takeover check
+    ensure-infra.cjs         runs before dev:server, see below
+docker-compose.yml           Postgres (pgvector) and Redis
+PROJECT_FLOW.md
+```
+
+## Setup
+
+### You need
+
+- Node.js 20 or newer
+- Docker (easiest way to get Postgres with `pgvector` and Redis). You can also run your own Postgres, as long as the `vector` extension is available, and your own Redis.
+- A Groq API key
+- A Telegram bot token from @BotFather
+
+### 1. Install
 
 ```bash
 npm install
 ```
 
-### 2. Start PostgreSQL (`pgvector`) and Redis
+### 2. Start Postgres and Redis
 
 ```bash
 docker compose up -d
 ```
 
-Note on ports: `docker-compose.yml` maps PostgreSQL to host port **`5433`** (`localhost:5433 -> 5432`) so it does not clash with a local Postgres installation, and Redis to **`6379`**.
+Postgres is published on host port **5433** (not 5432, to avoid clashing with a local install). Redis is on 6379.
 
-### 3. Configure Environment Variables
-
-Copy the example file into `apps/server/.env` and fill in your API keys:
+### 3. Environment variables
 
 ```bash
 cp apps/server/.env.example apps/server/.env
 ```
 
-Update `apps/server/.env`:
+Then edit `apps/server/.env`:
 
-```env
-PORT=3001
-# Use port 5433 when running via docker-compose.yml (or 5432 for a local Postgres install)
-DATABASE_URL="postgresql://postgres:postgres@localhost:5433/omnichannel_db?schema=public"
-REDIS_URL="redis://localhost:6379"
+| Variable | Notes |
+| :--- | :--- |
+| `PORT` | API port. Defaults to 3001. |
+| `DATABASE_URL` | Required. With the compose file use port 5433: `postgresql://postgres:postgres@localhost:5433/omnichannel_db?schema=public`. The example file says 5432, so change it. |
+| `REDIS_URL` | Defaults to `redis://localhost:6379`. |
+| `GROQ_API_KEY` | Required. |
+| `TELEGRAM_BOT_TOKEN` | Required. |
+| `TELEGRAM_USE_POLLING` | Set `true` for local work. No public URL needed. |
+| `TELEGRAM_WEBHOOK_URL` | Only needed when polling is off. Must be `https://`. Telegram posts to `/api/v1/telegram/webhook`. |
+| `TELEGRAM_WEBHOOK_SECRET` | Optional. Checked against the `X-Telegram-Bot-Api-Secret-Token` header. |
+| `TELEGRAM_TENANT_ID` | Required. The store whose catalog the bot uses. Use `demo-store-01`, which is the tenant the seed script creates. |
+| `JWT_SECRET` | Required when `NODE_ENV=production`. Use a long random string. |
+| `JWT_EXPIRES_IN` | Defaults to `12h`. |
 
-# Required: Groq API key (powers openai/gpt-oss-20b and openai/gpt-oss-120b)
-GROQ_API_KEY="your_groq_api_key_here"
+The server checks these at startup and prints every missing one in a single error.
 
-# Required: Telegram Bot token from @BotFather
-TELEGRAM_BOT_TOKEN="your_telegram_bot_token_here"
+The admin app talks to `http://localhost:3001` by default. To point it somewhere else, set `VITE_API_URL` in `apps/admin/.env`.
 
-# Set true for local development (uses long polling; no public HTTPS tunnel required)
-TELEGRAM_USE_POLLING=true
-# Required only when TELEGRAM_USE_POLLING=false (must be https://, routes to POST /api/v1/telegram/webhook)
-TELEGRAM_WEBHOOK_URL=""
-TELEGRAM_WEBHOOK_SECRET=""
-
-TELEGRAM_TENANT_ID="demo-store-01"
-
-JWT_SECRET="change-me-to-a-long-random-string"
-JWT_EXPIRES_IN="12h"
-```
-
-`validateEnv` checks `DATABASE_URL`, `GROQ_API_KEY`, `TELEGRAM_BOT_TOKEN`, and the polling/webhook settings on startup and fails fast if any required variable is missing.
-
-Optional frontend configuration: `apps/admin` defaults to `http://localhost:3001`. To point it at another backend URL, set `VITE_API_URL` in `apps/admin/.env`.
-
-### 4. Run Database Migrations and Seed Data
-
-Apply the Prisma migrations and generate the Prisma client:
+### 4. Create the tables and seed data
 
 ```bash
 npm --workspace=apps/server run prisma:migrate:deploy
 npm --workspace=apps/server run prisma:generate
-```
-
-Seed the database (downloads `Xenova/all-MiniLM-L6-v2` on first run to generate 384-d embeddings for 250 apparel products across Nike, Adidas, Puma, and Uniqlo, plus 5 sample orders and the default tenant `demo-store-01`):
-
-```bash
 npm run prisma:seed
 ```
 
-Default admin credentials created by the seed script:
+The seed script downloads the embedding model the first time it runs. It creates the `demo-store-01` tenant, 250 products (Nike, Adidas, Puma, Uniqlo, each with colors and sizes), 5 sample orders and one admin user:
 
-- **Email**: `admin@gmail.com`
-- **Password**: `P@55w0rd`
+- Email: `admin@gmail.com`
+- Password: `P@55w0rd`
 
-### 5. Start the Backend and Admin Dashboard
+Change that password before putting this anywhere public.
 
-In terminal 1 — start the NestJS API and Telegram bot (`http://localhost:3001`):
+### 5. Run it
+
+API and Telegram bot, on http://localhost:3001:
 
 ```bash
 npm run dev:server
 ```
 
-`dev:server` runs `ensure-infra.cjs` beforehand to verify TCP connectivity to ports `5433` and `6379`, automatically recreating the Docker containers if port forwarding was dropped after a Docker restart.
+Before starting Nest, `dev:server` runs `apps/server/ensure-infra.cjs`. It checks that ports 5433 and 6379 accept connections and, if not, runs `docker compose up -d --force-recreate`. This helps when Docker Desktop restarts and the containers are up but the ports aren't published.
 
-In terminal 2 — start the Vite admin dashboard (`http://localhost:5173`):
+Admin dashboard, on http://localhost:5173:
 
 ```bash
 npm run dev:admin
 ```
 
-Production builds for both workspaces can be verified from the root with:
+To build both apps: `npm run build`.
 
-```bash
-npm run build
-```
+## Tests
 
-## Running Tests
-
-All unit and integration tests live in `apps/server` and mock Groq, Redis, and database calls by default so they run offline in ~2 seconds.
-
-Run the full server test suite:
-
-```bash
-npm --workspace=apps/server test
-```
-
-Run individual test suites or type-checking from `apps/server`:
+The Jest tests live in `apps/server`. By default Groq, Redis and the database are all faked, so they run offline in a couple of seconds.
 
 ```bash
 cd apps/server
+npm test
+```
 
-# Unit & steering suite (pure-LLM intent pipeline, variant slot-filling, RRF hybrid search, cache keys)
+Single files:
+
+```bash
 npx jest src/chat/tests/context-steering.spec.ts
-
-# Multi-turn NestJS TestingModule E2E suite (direct purchase, mid-flow drift/recall, multi-item + cancel)
 npx jest src/chat/tests/e2e-conversation-flow.spec.ts
+```
 
-# TypeScript compiler check
+`context-steering.spec.ts` covers intent handling, slot filling, hybrid search and cache keys. `e2e-conversation-flow.spec.ts` runs three full conversations through a Nest `TestingModule` (a direct purchase, a chat with tangents in the middle, and a two-item order that ends in a cancel). It checks the prompts and the Redis session on every turn.
+
+Type check:
+
+```bash
 npx tsc --noEmit
 ```
 
-### Live Groq Mode (Optional)
+### Against the real Groq models
 
-Both test files support running against the live Groq endpoints (`openai/gpt-oss-20b` and `openai/gpt-oss-120b`) when `RUN_LIVE_LLM=1` and `GROQ_API_KEY` are set:
+Set `RUN_LIVE_LLM=1` and a key. Redis and the product catalog stay faked, but the 20B and 120B calls go to Groq:
 
 ```bash
 cd apps/server
-RUN_LIVE_LLM=1 GROQ_API_KEY="your_groq_api_key" npx jest src/chat/tests/e2e-conversation-flow.spec.ts
+RUN_LIVE_LLM=1 GROQ_API_KEY="your_key" npx jest src/chat/tests/e2e-conversation-flow.spec.ts
 ```
+
+Model output varies between runs, so the live mode only checks the main outcomes and prints what the model decided on each turn. It can fail on a run when the model words something differently, and it is slow because it pauses between turns to stay under rate limits.

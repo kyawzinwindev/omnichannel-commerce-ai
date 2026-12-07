@@ -4,7 +4,7 @@ import { faBagShopping } from '@fortawesome/free-solid-svg-icons';
 import { api, auth } from './api';
 
 export default function Login({ onSuccess }: { onSuccess: (email: string) => void }) {
-  const [email, setEmail] = useState('admin@gmail.com');
+  const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(false);

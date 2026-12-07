@@ -63,7 +63,7 @@ export class ProductsService {
     return toDto(await this.prisma.product.update({ where: { id }, data }));
   }
 
-  /** Hard delete, refused while the product is referenced by existing order items. */
+  /** Deletes a product, unless an order still references it. */
   async remove(tenantId: string, id: string) {
     await this.findOrFail(tenantId, id);
     const refs = await this.prisma.orderItem.count({ where: { productId: id } });
@@ -75,7 +75,7 @@ export class ProductsService {
     await this.prisma.product.delete({ where: { id } });
   }
 
-  /** Paginated catalog listing with brand / gender / type filters (admin dashboard). */
+  /** One page of products for the admin table, with brand/gender/type filters. */
   async list(params: ListProductsParams) {
     const { tenantId, page, pageSize, brand, gender, categoryType, search } = params;
 

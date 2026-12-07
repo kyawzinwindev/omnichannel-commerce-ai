@@ -1,10 +1,7 @@
 import { PendingItem } from '../redis/session-state';
 import { ExtractedInfo } from './intent.service';
 
-/**
- * Validation of slot values (color / size / quantity) against a product's real options.
- * Intent detection stays LLM-driven; this only checks the extracted values against DB data.
- */
+/** Checks the color, size and quantity a customer asked for against what the product really has. */
 
 const SIZE_ALIASES: Record<string, string> = {
   'extra small': 'XS',
@@ -30,7 +27,7 @@ export function normalizeSize(value: string): string {
   return SIZE_ALIASES[v] ?? v.toUpperCase();
 }
 
-/** Case-insensitive color match; "grey" matches "Heather Grey", "dark red" matches "Red". */
+/** Matches a color ignoring case, so "grey" finds "Heather Grey". */
 export function matchColor(value: string, options: string[]): string | null {
   const v = norm(value);
   const exact = options.find((o) => norm(o) === v);
@@ -39,15 +36,15 @@ export function matchColor(value: string, options: string[]): string | null {
   return partial.length === 1 ? partial[0] : null;
 }
 
-/** Sizes must match exactly after normalisation ("L" must never match "XL"). */
+/** Sizes must match exactly, so "L" never matches "XL". */
 export function matchSize(value: string, options: string[]): string | null {
   const v = normalizeSize(value);
   return options.find((o) => normalizeSize(o) === v) ?? null;
 }
 
 /**
- * Applies extracted color / size / quantity to the pending item.
- * Returns human-readable notices for values that were rejected.
+ * Copies valid color, size and quantity onto the pending item.
+ * Returns a message for each value that was rejected.
  */
 export function applySlotValues(item: PendingItem, info: ExtractedInfo | undefined): string[] {
   const notices: string[] = [];
@@ -84,7 +81,7 @@ export function applySlotValues(item: PendingItem, info: ExtractedInfo | undefin
   return notices;
 }
 
-/** Loose "is this the same product?" check for follow-ups like "the cargo pants". */
+/** True if the customer is still talking about this product ("the cargo pants"). */
 export function isSameProduct(query: string, productName: string): boolean {
   const q = norm(query);
   const name = norm(productName);

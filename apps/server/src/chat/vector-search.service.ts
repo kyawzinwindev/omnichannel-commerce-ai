@@ -95,10 +95,7 @@ export class VectorSearchService {
     private readonly embeddingsService: EmbeddingsService,
   ) {}
 
-  /**
-   * Executes Hybrid Search (pgvector cosine similarity + PostgreSQL full-text tsvector/ts_rank_cd)
-   * fused with Reciprocal Rank Fusion (RRF, k = 60) and optional metadata pre-filtering.
-   */
+  /** Searches products by vector similarity and keyword match together, then ranks the combined results. */
   async searchSimilarProducts(
     tenantId: string,
     query: string,
@@ -127,8 +124,8 @@ export class VectorSearchService {
   }
 
   /**
-   * Runs the dual-CTE (semantic_search + keyword_search) Reciprocal Rank Fusion SQL query
-   * with structured metadata pre-filters (brand, target_gender, category_type).
+   * The SQL behind the search: filter by brand, gender and category, rank the rest once by
+   * vector distance and once by keyword match, then merge the two rankings (RRF, k = 60).
    */
   private async searchHybridByVector(
     tenantId: string,

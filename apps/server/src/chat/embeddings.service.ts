@@ -11,7 +11,7 @@ export class EmbeddingsService implements OnModuleInit {
     try {
       this.logger.log(`Warming up embeddings model: ${this.modelName}...`);
       const extractor = await this.initPipeline();
-      // Perform warm-up inference to prime memory & tokenizer
+      // Run one dummy query so the first real search isn't slow
       await extractor('warmup search query', {
         pooling: 'mean',
         normalize: true,
@@ -42,9 +42,7 @@ export class EmbeddingsService implements OnModuleInit {
     return this.pipelinePromise;
   }
 
-  /**
-   * Generates a 384-dimensional normalized dense embedding vector for the given text.
-   */
+  /** Turns text into a 384-number vector. */
   async generateEmbedding(text: string): Promise<number[]> {
     const extractor = await this.initPipeline();
     const output = await extractor(text, {

@@ -14,6 +14,6 @@ export default () => ({
     webhookUrl: process.env.TELEGRAM_WEBHOOK_URL || '',
     webhookSecret: process.env.TELEGRAM_WEBHOOK_SECRET || '',
     usePolling: (process.env.TELEGRAM_USE_POLLING || 'false').toLowerCase() === 'true',
-    tenantId: process.env.TELEGRAM_TENANT_ID || 'demo-store-01',
+    tenantId: process.env.TELEGRAM_TENANT_ID,
   },
 });

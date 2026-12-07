@@ -54,9 +54,7 @@ export class ChatService {
     private readonly chatPersistenceQueue: Queue,
   ) {}
 
-  /**
-   * Helper to create a RunnableWithMessageHistory chain backed by RedisChatMessageHistory
-   */
+  /** Reply chain that keeps the chat history in Redis. */
   private createHistoryRunnable() {
     const prompt = ChatPromptTemplate.fromMessages([
       ['system', '{systemContext}'],
@@ -83,9 +81,7 @@ export class ChatService {
     });
   }
 
-  /**
-   * Main conversational orchestrator with Redis State-Driven Session Flow
-   */
+  /** Runs one customer message through the whole flow and returns the reply. */
   async processMessage(
     tenantId: string,
     userMessage: string,
@@ -97,10 +93,10 @@ export class ChatService {
     );
 
     try {
-      // 1. Fetch existing session state from Redis
+      // Load this chat's saved session
       let session = await this.redisService.getSessionState(tenantId, activeConversationId);
 
-      // 2. Classify intent with stage awareness
+      // Ask the intent model what the customer wants, given where the chat is
       const intentResult = await this.intentService.classifyIntent(userMessage, {
         currentState: session.stage,
         lastBotMessage: session.lastBotMessage,
@@ -115,7 +111,7 @@ export class ChatService {
         `Detected Intent: ${intentResult.intent} (Confidence: ${(intentResult.confidence * 100).toFixed(1)}%, Stage: ${session.stage})`,
       );
 
-      // 3. Process State Machine & Store Data
+      // Update the session and fetch any products or orders we need
       const { systemContext, products, orderSummary, updatedSession, metadata } =
         await this.handleSessionAndContext(
           tenantId,
@@ -127,7 +123,7 @@ export class ChatService {
 
       session = updatedSession;
 
-      // 4. Synthesize LLM Response via LangChain chain with Redis history
+      // Write the reply
       const runnableChain = this.createHistoryRunnable();
       const sessionId = `${tenantId}:${activeConversationId}`;
 
@@ -146,13 +142,13 @@ export class ChatService {
           ? response.content
           : JSON.stringify(response.content);
 
-      // Remember what we just said so the next drifting message can be re-anchored
+      // Keep our reply so we can steer back to it if the customer drifts
       session.lastBotMessage = reply.slice(0, 300);
       if (this.shouldPersistSession(session)) {
         await this.redisService.setSessionState(tenantId, activeConversationId, session);
       }
 
-      // 5. Decouple DB persistence: dispatch background job to BullMQ queue immediately
+      // Save the exchange to Postgres in the background so the reply isn't delayed
       this.chatPersistenceQueue
         .add('save-history', {
           tenantId,
@@ -201,10 +197,7 @@ export class ChatService {
     }
   }
 
-  /**
-   * Moves `session.pendingItem` into `session.cart` once all required slots
-   * (color, size, quantity) are filled; otherwise keeps stage at SELECTING_VARIANT.
-   */
+  /** Adds the pending item to the cart once color, size and quantity are all set. */
   private completePendingItem(session: UserSessionState): CartItem | null {
     const pending = session.pendingItem;
     if (!pending) return null;
@@ -251,9 +244,7 @@ export class ChatService {
     return added;
   }
 
-  /**
-   * Orchestrates the State Machine transitions and loads store data
-   */
+  /** Applies the intent to the session (cart, checkout, orders) and builds the prompt for the reply. */
   private async handleSessionAndContext(
     tenantId: string,
     userMessage: string,
@@ -274,7 +265,7 @@ export class ChatService {
     let productNotFound: string | null = null;
     let addedItem: CartItem | null = null;
 
-    // Context from BEFORE this turn (what the conversation was about)
+    // Values from before this turn, used to steer the reply
     const prevLastAction = session.lastAction ?? null;
     const prevLastViewedProduct = session.lastViewedProduct ?? null;
     const prevLastBotMessage = session.lastBotMessage ?? null;
@@ -289,7 +280,7 @@ export class ChatService {
           }
         : undefined;
 
-    // Does this turn supply options for the item currently being configured?
+    // Is the customer answering the color/size/quantity question for the pending item?
     const pending = session.pendingItem;
     const hasVariantValues = !!(extracted_info?.color || extracted_info?.size || extracted_info?.quantity);
     const fillsPending =
@@ -300,7 +291,7 @@ export class ChatService {
         (!extracted_query || isSameProduct(extracted_query, pending.productName))) ||
         (!isDrift && hasVariantValues && !extracted_query));
 
-    // 1. Handle State Transitions based on Intent & Current Stage
+    // Move the session forward based on the intent and the current stage
     if (intent === IntentType.CANCEL_ORDER) {
       session.stage = ChatStage.IDLE;
       session.cart = [];
@@ -311,11 +302,11 @@ export class ChatService {
       session.lastBotMessage = undefined;
       await this.redisService.clearSessionState(tenantId, conversationId);
     } else if (fillsPending && pending) {
-      // Multi-turn slot filling: "Red, size L" / "3 pieces"
+      // Customer is answering a color/size/quantity question ("Red, size L")
       variantNotices.push(...applySlotValues(pending, extracted_info));
       addedItem = this.completePendingItem(session);
     } else if (intent === IntentType.ADD_TO_CART) {
-      // New item: resolve the product, then extract every slot given up front.
+      // New item: find the product, then use any color/size/quantity already given
       const searchTarget = extracted_query || session.lastViewedProduct?.name || userMessage;
       const [product] = await this.storeProvider.getProductList(
         tenantId,
@@ -362,7 +353,7 @@ export class ChatService {
         }
       }
 
-      // All 3 fields + no item still being configured -> CONFIRMING_ORDER
+      // Got name, phone and address, so ask for the final confirmation
       if (
         !session.pendingItem &&
         session.cart.length > 0 &&
@@ -376,27 +367,23 @@ export class ChatService {
       session.stage === ChatStage.CONFIRMING_ORDER &&
       intent === IntentType.CONFIRM_ORDER
     ) {
-      // User confirms order! Create the order and reset session
+      // Customer said yes: save the order and start a fresh session
       const orderNumber = `ORD-${Math.floor(10000 + Math.random() * 90000)}`;
-      const totalAmount =
-        session.cart.reduce((sum, item) => sum + item.price * item.quantity, 0) || 128.0;
+      const totalAmount = session.cart.reduce((sum, item) => sum + item.price * item.quantity, 0);
 
       orderSummary = {
         orderNumber,
         status: 'accepted',
         customerName: session.draftOrder.name || 'Valued Customer',
         shippingAddress: `${session.draftOrder.address} (Phone: ${session.draftOrder.phone || 'N/A'})`,
-        items:
-          session.cart.length > 0
-            ? session.cart.map((c, i) => ({
-                id: c.productId || `item-${i + 1}`,
-                name: c.name,
-                color: c.color ?? null,
-                size: c.size ?? null,
-                quantity: c.quantity,
-                price: c.price,
-              }))
-            : [{ id: 'item-1', name: 'Store Product', quantity: 1, price: totalAmount }],
+        items: session.cart.map((c, i) => ({
+          id: c.productId || `item-${i + 1}`,
+          name: c.name,
+          color: c.color ?? null,
+          size: c.size ?? null,
+          quantity: c.quantity,
+          price: c.price,
+        })),
         totalAmount,
         orderDate: new Date().toLocaleDateString('en-US', {
           month: 'short',
@@ -414,7 +401,6 @@ export class ChatService {
         totalAmount,
       });
 
-      // Clear session from Redis
       await this.redisService.clearSessionState(tenantId, conversationId);
       session = {
         stage: ChatStage.IDLE,
@@ -423,7 +409,7 @@ export class ChatService {
       };
     }
 
-    // Fetch Catalog / Order Data first so we can remember the viewed product
+    // Look up products or orders for browsing and order-status questions
     if (intent === IntentType.GENERAL_CATALOG_QUERY) {
       products = await this.storeProvider.getProductList(tenantId, undefined, 4, searchFilters);
     } else if (intent === IntentType.QUERY_PRODUCT) {
@@ -433,11 +419,11 @@ export class ChatService {
         session.lastViewedProduct = { id: products[0].id, name: products[0].name };
       }
     } else if (intent === IntentType.CHECK_ORDER) {
-      const orderQuery = extracted_query || this.extractOrderNumber(userMessage) || '10492';
-      orderSummary = await this.storeProvider.getOrderSummary(tenantId, orderQuery);
+      const orderQuery = extracted_query || this.extractOrderNumber(userMessage);
+      orderSummary = orderQuery ? await this.storeProvider.getOrderSummary(tenantId, orderQuery) : null;
     }
 
-    // Chit-chat / fragments never overwrite the conversational anchor
+    // Small talk shouldn't replace what we were last doing
     if (!isDrift && intent !== IntentType.CONFIRM_ORDER && intent !== IntentType.CANCEL_ORDER) {
       session.lastAction = intent;
     }
@@ -450,12 +436,12 @@ export class ChatService {
       session.lastAction = undefined;
     }
 
-    // Persist updated session state (skip when fully reset/empty)
+    // Save the session unless it's empty again
     if (this.shouldPersistSession(session)) {
       await this.redisService.setSessionState(tenantId, conversationId, session);
     }
 
-    // 3. Build Stage-Aware System Prompt
+    // Build the prompt for the reply model
     const systemContext = buildStageAwareSystemPrompt({
       intent,
       session,

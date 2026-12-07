@@ -23,7 +23,7 @@ export type ConversationEvent =
   | { type: 'message'; conversation: ConversationSummary; message: MessageView }
   | { type: 'mode'; conversationId: string; isHumanMode: boolean };
 
-/** In-process pub/sub used to push live conversation updates to the admin dashboard (SSE). */
+/** Simple in-memory event bus behind the dashboard's live (SSE) feed. */
 @Injectable()
 export class ConversationEventsService {
   private readonly subject = new Subject<ConversationEvent>();

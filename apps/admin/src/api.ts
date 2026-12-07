@@ -92,7 +92,7 @@ export const auth = {
   },
 };
 
-export class ApiError extends Error {
+class ApiError extends Error {
   status: number;
   constructor(status: number, message: string) {
     super(message);
@@ -148,7 +148,6 @@ export const api = {
   updateProduct: (id: string, body: Partial<ProductInput>) =>
     request<{ data: Product }>(`/api/v1/admin/products/${id}`, { method: 'PATCH', body: JSON.stringify(body) }),
   deleteProduct: (id: string) => request<void>(`/api/v1/admin/products/${id}`, { method: 'DELETE' }),
-  order: (id: string) => request<{ data: Order }>(`/api/v1/admin/orders/${id}`),
   updateOrderStatus: (id: string, status: OrderStatus) =>
     request<{ data: Order }>(`/api/v1/admin/orders/${id}/status`, { method: 'PATCH', body: JSON.stringify({ status }) }),
   deleteOrder: (id: string) => request<void>(`/api/v1/admin/orders/${id}`, { method: 'DELETE' }),
@@ -167,7 +166,7 @@ export const api = {
     }),
 };
 
-/** Opens the live SSE stream; EventSource can't send headers so the JWT goes in the query string. */
+/** Opens the live feed. The JWT goes in the query string because EventSource can't set headers. */
 export function openLiveStream(onEvent: (e: LiveEvent) => void, onStatus: (connected: boolean) => void) {
   const source = new EventSource(`${API_URL}/api/v1/admin/conversations/stream?token=${auth.token ?? ''}`);
   source.onopen = () => onStatus(true);

@@ -28,7 +28,7 @@ export class ConversationsService {
     private readonly events: ConversationEventsService,
   ) {}
 
-  /** Creates the tenant/conversation rows if needed and refreshes the customer's profile. */
+  /** Makes sure the tenant and conversation rows exist and updates the customer's name. */
   async ensureConversation(tenantId: string, chatId: string, profile: CustomerProfile = {}) {
     await this.prisma.tenant.upsert({
       where: { id: tenantId },
@@ -48,7 +48,7 @@ export class ConversationsService {
     });
   }
 
-  /** Redis is the hot source of truth; falls back to (and re-warms from) the database. */
+  /** Checks Redis first. If the flag isn't there, reads it from Postgres and saves it back to Redis. */
   async isHumanMode(tenantId: string, chatId: string): Promise<boolean> {
     const session = await this.redis.getSessionState(tenantId, chatId);
     if (typeof session.isHumanMode === 'boolean') return session.isHumanMode;
@@ -64,7 +64,7 @@ export class ConversationsService {
     return isHumanMode;
   }
 
-  /** Flips AI <-> Human mode in both Redis and the database. */
+  /** Switches a chat between AI and human mode in Redis and Postgres. */
   async setHumanMode(tenantId: string, chatId: string, isHumanMode: boolean) {
     await this.ensureConversation(tenantId, chatId);
 
@@ -77,7 +77,7 @@ export class ConversationsService {
     await this.redis.setSessionState(tenantId, chatId, { ...session, isHumanMode });
 
     if (!isHumanMode) {
-      // Drop the cached LLM history so it is rebuilt from the DB, including what the human said.
+      // Clear the cached history so it's rebuilt from Postgres, including what the human wrote.
       await new RedisChatMessageHistory({
         tenantId,
         conversationId: chatId,
@@ -89,12 +89,11 @@ export class ConversationsService {
     return this.toSummary(conversation);
   }
 
-  /** Persists messages in order, updates the conversation preview/unread count and notifies the dashboard. */
+  /** Saves messages in order, updates the chat preview and unread count, and pushes them to the dashboard. */
   async saveMessages(tenantId: string, chatId: string, messages: NewMessage[]) {
     await this.ensureConversation(tenantId, chatId);
 
-    // Stagger timestamps by 1ms so messages saved in one batch keep their order
-    // (createdAt has millisecond precision and the thread is sorted by it).
+    // Space timestamps 1ms apart so a batch keeps its order when sorted by createdAt.
     const baseTime = Date.now();
     const saved: Message[] = [];
     for (const [index, m] of messages.entries()) {
